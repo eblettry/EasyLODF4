@@ -64,7 +64,8 @@ std::string terrainTexturePath(std::string_view world, int level, int x, int y, 
 // per height with one segment per cell at level 4 (the engine hides a loaded cell's water), in one
 // shape above, as xLODGen writes them.
 // fallout4: written as Fallout 4's own tiles are (nif::TerrainLod::fallout4).
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, bool fallout4 = false);
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, bool fallout4 = false,
+	std::string_view diffuseOverride = {});
 
 // A terrain LOD tile as stored (.btr, ours or another tool's): the land shape and the water
 // cells (shapes with no shader property, any number of cells each). Other shapes (the backdrops some

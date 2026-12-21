@@ -179,7 +179,8 @@ std::string terrainTexturePath(std::string_view world, int level, int x, int y, 
 	return "textures\\terrain\\" + tileStem(world, level, x, y) + (normal ? (fallout4 ? "_msn.dds" : "_n.dds") : ".dds");
 }
 
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, bool fallout4)
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, bool fallout4,
+	std::string_view diffuseOverride)
 {
 	const float size = float(level) * Terrain::kCellSize;
 	nif::TerrainLod out;
@@ -189,7 +190,7 @@ std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view 
 	out.uvs.reserve(tile.positions.size());
 	for (const auto& p : tile.positions)
 		out.uvs.push_back({p[0] / size, 1.0f - p[1] / size});
-	out.diffuse = terrainTexturePath(world, level, x, y, false, fallout4);
+	out.diffuse = diffuseOverride.empty() ? terrainTexturePath(world, level, x, y, false, fallout4) : std::string(diffuseOverride);
 	out.normal = terrainTexturePath(world, level, x, y, true, fallout4);
 	out.fallout4 = fallout4;
 	out.level = level;
