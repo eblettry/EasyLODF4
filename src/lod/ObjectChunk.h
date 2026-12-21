@@ -263,7 +263,7 @@ float chunkScale(int level);
 
 // Segments per shape: one per cell at level 4 (the engine hides a cell's segment once the
 // cell is loaded), a single one at the coarser levels.
-uint32_t chunkSegmentCount(int level);
+inline uint32_t chunkSegmentCount(int level) { return level == 4 ? 16 : 1; }
 // Shape names the chunk builder gives (coverShapeName, objpassthru, treepassthru); the writer
 // appends -LargeRef to shapes in the large-ref ring.
 inline constexpr std::array<std::string_view, 5> kObjectLodShapeNames{"obj", "objsnow", "objash", "objpassthru", "treepassthru"};

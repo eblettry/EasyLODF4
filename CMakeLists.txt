@@ -26,7 +26,9 @@ add_library(lodlite_core STATIC
 	src/core/vfs/Mo2Instance.cpp
 	src/core/vfs/Bsa.cpp
 	src/core/vfs/Ba2.cpp
+	src/core/vfs/GameData.cpp
 	src/core/material/Material.cpp
+	src/core/util/ZipWriter.cpp
 	src/core/vfs/Mo2Assets.cpp)
 target_include_directories(lodlite_core PUBLIC src/core)
 target_compile_definitions(lodlite_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -94,3 +96,9 @@ add_executable(lodlite_cli
 	src/cli/lodlite_cli.manifest)
 target_link_libraries(lodlite_cli PRIVATE lodlite_lod)
 target_link_options(lodlite_cli PRIVATE $<$<CONFIG:Release>:/PDBALTPATH:lodlite_cli.pdb>)
+
+# Fallout 4 terrain LOD from a deployed game folder (Vortex or a manual install): no MO2, no GPU.
+add_executable(lodlite_fo4 src/fo4/main.cpp src/lod/TerrainTile.cpp src/lod/MeshSimplify.cpp src/lod/LodSettings.cpp)
+target_include_directories(lodlite_fo4 PRIVATE src/lod)
+target_compile_options(lodlite_fo4 PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(lodlite_fo4 PRIVATE lodlite_core lodlite_nif meshoptimizer shell32 ole32 advapi32 uuid)
