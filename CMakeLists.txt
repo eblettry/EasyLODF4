@@ -25,6 +25,8 @@ add_library(lodlite_core STATIC
 	src/core/world/Occlusion.cpp
 	src/core/vfs/Mo2Instance.cpp
 	src/core/vfs/Bsa.cpp
+	src/core/vfs/Ba2.cpp
+	src/core/material/Material.cpp
 	src/core/vfs/Mo2Assets.cpp)
 target_include_directories(lodlite_core PUBLIC src/core)
 target_compile_definitions(lodlite_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)

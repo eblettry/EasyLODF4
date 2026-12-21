@@ -2,6 +2,7 @@
 #include "vfs/AssetSource.h"
 #include "util/Files.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <zlib.h>
