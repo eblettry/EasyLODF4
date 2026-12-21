@@ -6,6 +6,7 @@
 #include "LodSettings.h"
 #include "TerrainTile.h"
 #include "esp/LoadOrder.h"
+#include "material/Material.h"
 #include "util/Files.h"
 #include "util/Parallel.h"
 #include "util/Text.h"
@@ -18,7 +19,10 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <fstream>
+#include <functional>
 #include <map>
+#include <set>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -64,7 +68,7 @@ std::vector<uint8_t> pinkDds()
 }
 
 struct Options {
-	fs::path game, plugins, iniDir, out, zip;
+	fs::path game, plugins, iniDir, out, zip, extractList;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
 	bool noZip = false, pause = false, canary = false;
@@ -82,6 +86,9 @@ void usage()
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
 		"  --threads <n>       worker threads (default: one per core)\n"
+		"  --extract <list>    copy the game files named in <list> (one Data path per line, a trailing\n"
+		"                      \\* for a whole folder) into a zip, with the materials and textures the\n"
+		"                      meshes and materials use (default zip: \"lodlite FO4 Extract.zip\")\n"
 		"  --canary            test build: every generated tile is drawn bright pink, to check in game\n"
 		"                      that the game uses this output (default output: \"lodlite FO4 Canary\")\n\n"
 		"Install the .zip as a mod in Vortex (drag it onto the Mods page), or copy the output\n"
@@ -177,6 +184,121 @@ std::vector<Node> landNodes(const world::Terrain& terrain, const lod::LodSetting
 	return nodes;
 }
 
+// Data paths a mesh names: materials (shader names) and textures, found as plain strings in the file.
+std::vector<std::string> meshReferences(const std::vector<uint8_t>& bytes)
+{
+	std::vector<std::string> out;
+	std::string run;
+	auto flush = [&] {
+		// NIF strings are length-prefixed: the next string's length byte may be printable and end up
+		// glued after the name, so the name ends at its extension.
+		std::string l = lower(run);
+		run.clear();
+		size_t cut = std::string::npos;
+		for (const char* e : {".bgsm", ".bgem", ".dds"})
+			if (const size_t at = l.rfind(e); at != std::string::npos && (cut == std::string::npos || at + std::strlen(e) > cut))
+				cut = at + std::strlen(e);
+		if (cut == std::string::npos)
+			return;
+		l.resize(cut);
+		auto ends = [&](const char* e) { const size_t n = std::strlen(e); return l.size() > n && l.compare(l.size() - n, n, e) == 0; };
+		if (ends(".bgsm") || ends(".bgem")) {
+			std::string m = vfs::normalizePath(l);
+			out.push_back(m.rfind("materials\\", 0) == 0 ? m : "materials\\" + m);
+		} else if (ends(".dds"))
+			out.push_back(material::textureDataPath(l));
+	};
+	for (uint8_t c : bytes) {
+		if (c >= 0x20 && c < 0x7F)
+			run.push_back(char(c));
+		else if (!run.empty())
+			flush();
+	}
+	if (!run.empty())
+		flush();
+	return out;
+}
+
+// --extract: the files of a list, and what their meshes and materials use, into one zip, read the
+// way the game reads them (loose files over archives, BA2 textures with their DDS header).
+int extract(const vfs::GameData& data, const Options& opt, const std::function<void(const std::string&)>& say)
+{
+	std::ifstream in(opt.extractList);
+	if (!in)
+		throw std::runtime_error("cannot read " + pathU8(opt.extractList));
+	std::vector<std::string> queue;
+	std::set<std::string> seen;
+	std::vector<std::string> missing;
+	auto want = [&](const std::string& path, bool listed) {
+		if (path.empty() || !seen.insert(path).second)
+			return;
+		if (!data.stamp(path)) {
+			if (listed)
+				missing.push_back(path);
+			return;
+		}
+		queue.push_back(path);
+	};
+	std::string line;
+	while (std::getline(in, line)) {
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+			line.pop_back();
+		const size_t start = line.find_first_not_of(" \t");
+		if (start == std::string::npos || line[start] == '#')
+			continue;
+		std::string p = line.substr(start);
+		if (p.size() >= 2 && p.back() == '*' && (p[p.size() - 2] == '\\' || p[p.size() - 2] == '/')) {
+			const std::string folder = vfs::normalizePath(p.substr(0, p.size() - 2));
+			size_t n = 0;
+			data.listFiles(folder, [&](const std::string& f) { want(f, false); ++n; });
+			if (!n)
+				missing.push_back(folder + "\\*");
+		} else
+			want(vfs::normalizePath(p), true);
+	}
+	ZipWriter zip(opt.zip);
+	size_t files = 0, bytesTotal = 0;
+	std::string manifest;
+	for (size_t i = 0; i < queue.size(); ++i) {
+		const std::string path = queue[i];
+		auto bytes = data.read(path);
+		if (!bytes) {
+			missing.push_back(path + " (unreadable)");
+			continue;
+		}
+		const bool nif = path.ends_with(".nif") || path.ends_with(".bto") || path.ends_with(".btr");
+		if (nif)
+			for (auto& r : meshReferences(*bytes))
+				want(r, false);
+		else if (path.ends_with(".bgsm") || path.ends_with(".bgem")) {
+			if (auto m = material::parse(*bytes))
+				for (const std::string* t : {&m->diffuse, &m->normal, &m->smoothSpec, &m->greyscale, &m->envmap, &m->glow, &m->innerLayer,
+						 &m->wrinkles, &m->displacement, &m->envmapMask})
+					want(material::textureDataPath(*t), false);
+		}
+		std::string name = path;
+		std::replace(name.begin(), name.end(), '\\', '/');
+		zip.add(name, *bytes);
+		manifest += path + "\t" + data.origin(path) + "\n";
+		++files;
+		bytesTotal += bytes->size();
+	}
+	// A referenced file that is not installed is worth knowing too, but only the listed ones are errors.
+	std::string report = "lodlite_fo4 " + std::string(kVersion) + " extract\n\nfile\tfrom\n" + manifest;
+	if (!missing.empty()) {
+		report += "\nnot found:\n";
+		for (auto& m : missing)
+			report += m + "\n";
+	}
+	zip.add("lodlite-extract.txt", std::span(reinterpret_cast<const uint8_t*>(report.data()), report.size()));
+	zip.finish();
+	for (auto& m : missing)
+		say("  not found: " + m);
+	say(std::format("extracted {} files ({:.1f} MB), {} not found", files, bytesTotal / 1048576.0, missing.size()));
+	say("written: " + pathU8(opt.zip) + "  <- upload this");
+	return 0;
+}
+
 int run(const Options& opt, FILE* log)
 {
 	auto say = [&](const std::string& s) {
@@ -211,6 +333,8 @@ int run(const Options& opt, FILE* log)
 		std::fprintf(log, "  plugin %s\n", name.c_str());
 	for (auto& a : data.archiveNames())
 		std::fprintf(log, "  archive %s\n", a.c_str());
+	if (!opt.extractList.empty())
+		return extract(data, opt, say);
 	if (data.plugins().empty())
 		throw std::runtime_error("no plugins found in " + pathU8(data.dataDir()));
 
@@ -340,6 +464,8 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.zip = u8path(value());
 		else if (a == "--no-zip")
 			opt.noZip = true;
+		else if (a == "--extract")
+			opt.extractList = u8path(value());
 		else if (a == "--canary")
 			opt.canary = true;
 		else if (a == "--world")
@@ -355,7 +481,7 @@ int main([[maybe_unused]] int argc, char** argv)
 		}
 	}
 	if (opt.out.empty())
-		opt.out = programDir(argv[0]) / (opt.canary ? "lodlite FO4 Canary" : "lodlite FO4 Output");
+		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : "lodlite FO4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 
