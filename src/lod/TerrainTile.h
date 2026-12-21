@@ -55,14 +55,16 @@ std::optional<TerrainTile> buildTerrainTile(const world::Terrain& terrain, int l
 
 // meshes\terrain\<world>\<world>.<level>.<x>.<y>.btr
 std::string terrainTilePath(std::string_view world, int level, int x, int y);
-// textures\terrain\<world>\<world>.<level>.<x>.<y>.dds (normal: _n.dds), as the tile names them.
-std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal = false);
+// textures\terrain\<world>\<world>.<level>.<x>.<y>.dds (normal: _n.dds; Fallout 4: _msn.dds, its
+// model-space normal map), as the tile names them.
+std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal = false, bool fallout4 = false);
 
 // The tile as a .btr: UVs over the node (v down, as the engine's and xLODGen's terrain textures),
 // textures textures\terrain\<world>\<world>.<level>.<x>.<y>.dds + _n, water cells in one shape
 // per height with one segment per cell at level 4 (the engine hides a loaded cell's water), in one
 // shape above, as xLODGen writes them.
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y);
+// fallout4: written as Fallout 4's own tiles are (nif::TerrainLod::fallout4).
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, bool fallout4 = false);
 
 // A terrain LOD tile as stored (.btr, ours or another tool's): the land shape and the water
 // cells (shapes with no shader property, any number of cells each). Other shapes (the backdrops some

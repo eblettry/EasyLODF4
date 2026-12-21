@@ -110,6 +110,10 @@ struct TerrainLod {
 	std::string diffuse, normal;
 	std::vector<TerrainLodWater> water;
 	float scale = 1;  // shape scale: the node's level
+	// Fallout 4 (NIF 20.2.0.7 stream 130) as the game's own tiles: land shape 'Land', water shapes
+	// with a BSEffectShaderProperty, level 4 water segments in the Fallout 4 layout, one per cell.
+	bool fallout4 = false;
+	int level = 0;  // with fallout4: the node's level (its water segment count is level * level at 4)
 };
 
 // Throws std::length_error for a shape over kMaxShapeVertices / kMaxShapeTriangles.

@@ -29,6 +29,12 @@ namespace {
 		}
 	}
 
+	// nifly keeps a BSSubIndexTriShape's Fallout 4 segmentation protected; a pointer to the member
+	// through a derived class reaches it without a cast.
+	struct SegmentationAccess : BSSubIndexTriShape {
+		static constexpr auto member = &SegmentationAccess::segmentation;
+	};
+
 	std::vector<uint32_t> identity(size_t n)
 	{
 		std::vector<uint32_t> order(n);
@@ -54,7 +60,8 @@ namespace {
 
 std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 {
-	NiVersion ver = NiVersion::getSSE();
+	const bool fo4 = tile.fallout4;
+	NiVersion ver = fo4 ? NiVersion::getFO4() : NiVersion::getSSE();
 	NifFile nif;
 	nif.Create(ver);
 	auto& hdr = nif.GetHeader();
@@ -68,7 +75,7 @@ std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 		uvs.emplace_back(uv[0], uv[1]);
 	auto land = std::make_unique<BSTriShape>();
 	populateTriShape(*land, verts, tris, &uvs, nullptr);
-	land->name.get() = "land";
+	land->name.get() = fo4 ? "Land" : "land";
 	plainVertices(*land, true, tile.scale);
 	auto texset = std::make_unique<BSShaderTextureSet>(ver);
 	texset->textures[0].get() = tile.diffuse;
@@ -77,8 +84,17 @@ std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 	shader->bslspShaderType = kLandShaderType;
 	shader->shaderFlags1 = kLandFlags1;
 	shader->shaderFlags2 = kLandFlags2;
-	shader->softlighting = 0;  // as xLODGen (nifly's defaults are 0.3 / 2)
-	shader->rimlightPower = 0;
+	if (fo4) {
+		// As the game's own tiles (nifly's defaults differ): smoothness 0, no subsurface rolloff,
+		// every wetness parameter -1.
+		shader->glossiness = 0;
+		shader->subsurfaceRolloff = 0;
+		shader->wetnessSpecScale = shader->wetnessSpecPower = shader->wetnessMinVar = -1;
+		shader->wetnessEnvmapScale = shader->wetnessFresnelPower = shader->wetnessMetalness = -1;
+	} else {
+		shader->softlighting = 0;  // as xLODGen (nifly's defaults are 0.3 / 2)
+		shader->rimlightPower = 0;
+	}
 	shader->textureClampMode = 0;
 	shader->textureSetRef.index = hdr.AddBlock(std::move(texset));
 	land->ShaderPropertyRef()->index = hdr.AddBlock(std::move(shader));
@@ -90,7 +106,24 @@ std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 		std::vector<Vector3> wv;
 		std::vector<Triangle> wt;
 		std::unique_ptr<BSTriShape> shape;
-		if (!w.segments.empty()) {
+		if (!w.segments.empty() && fo4) {
+			// Fallout 4 layout: one segment per cell of the node (level * level), as the game's
+			// level 4 tiles; empty ones included.
+			const int cells = std::max(tile.level * tile.level, int(*std::max_element(w.segments.begin(), w.segments.end())) + 1);
+			shapeData("water", w.positions, w.triangles, identity(w.triangles.size()), tile.scale, wv, wt, waterBox);
+			auto sits = std::make_unique<BSSubIndexTriShape>();
+			populateTriShape(*sits, wv, wt, nullptr, nullptr);
+			NifSegmentationInfo inf;
+			for (int k = 0; k < cells; ++k)
+				inf.segs.push_back({k, {}});
+			std::vector<int> parts(w.segments.begin(), w.segments.end());
+			sits->SetSegmentation(inf, parts);
+			// An empty segment starts at index 0 in the game's own tiles (nifly: where the next one starts).
+			for (auto& seg : ((*sits).*SegmentationAccess::member).segments)
+				if (seg.numPrimitives == 0)
+					seg.startIndex = 0;
+			shape = std::move(sits);
+		} else if (!w.segments.empty()) {
 			// Segments up to the highest cell used, as xLODGen writes them.
 			std::vector<BSGeometrySegmentData> segs(*std::max_element(w.segments.begin(), w.segments.end()) + 1);
 			shapeData("water", w.positions, w.triangles, segmentOrder(w.segments, segs), tile.scale, wv, wt, waterBox);
@@ -104,6 +137,19 @@ std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 			populateTriShape(*shape, wv, wt, nullptr, nullptr);
 		}
 		plainVertices(*shape, false, tile.scale);
+		if (fo4) {
+			// The effect shader the game's own water shapes carry, field for field (nifly's defaults
+			// differ): clamp mode 3 with lighting influence 255 in the byte above, zero falloff,
+			// white base color, soft falloff depth 100.
+			auto fx = std::make_unique<BSEffectShaderProperty>();
+			fx->shaderFlags1 = 0x80000000;
+			fx->shaderFlags2 = 0x1;
+			fx->textureClampMode = 0xFF03;
+			fx->falloffStartAngle = fx->falloffStopAngle = 0;
+			fx->baseColor = Color4(1, 1, 1, 1);
+			fx->softFalloffDepth = 100;
+			shape->ShaderPropertyRef()->index = hdr.AddBlock(std::move(fx));
+		}
 		waterIds.push_back(hdr.AddBlock(std::move(shape)));
 	}
 

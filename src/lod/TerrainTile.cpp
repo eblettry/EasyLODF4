@@ -174,12 +174,12 @@ std::string terrainTilePath(std::string_view world, int level, int x, int y)
 	return "meshes\\terrain\\" + tileStem(world, level, x, y) + ".btr";
 }
 
-std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal)
+std::string terrainTexturePath(std::string_view world, int level, int x, int y, bool normal, bool fallout4)
 {
-	return "textures\\terrain\\" + tileStem(world, level, x, y) + (normal ? "_n.dds" : ".dds");
+	return "textures\\terrain\\" + tileStem(world, level, x, y) + (normal ? (fallout4 ? "_msn.dds" : "_n.dds") : ".dds");
 }
 
-std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y)
+std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view world, int level, int x, int y, bool fallout4)
 {
 	const float size = float(level) * Terrain::kCellSize;
 	nif::TerrainLod out;
@@ -189,8 +189,10 @@ std::vector<uint8_t> writeTerrainTile(const TerrainTile& tile, std::string_view 
 	out.uvs.reserve(tile.positions.size());
 	for (const auto& p : tile.positions)
 		out.uvs.push_back({p[0] / size, 1.0f - p[1] / size});
-	out.diffuse = terrainTexturePath(world, level, x, y);
-	out.normal = terrainTexturePath(world, level, x, y, true);
+	out.diffuse = terrainTexturePath(world, level, x, y, false, fallout4);
+	out.normal = terrainTexturePath(world, level, x, y, true, fallout4);
+	out.fallout4 = fallout4;
+	out.level = level;
 
 	// As xLODGen: at level 4 one shape per water height, each cell its own segment; above, one shape.
 	const bool perCell = chunkSegmentCount(level) > 1;
