@@ -106,6 +106,22 @@ struct Worldspace {
 	std::unordered_map<uint64_t, uint32_t> cellLocations;  // (x<<32 | y) -> LCTN FormID (CELL XLCN, for BOS [Forms|Location])
 };
 
+// SCOL: a static collection. A reference to it places every part at each of its placements
+// (relative to the reference); the game's LOD generators expand them into their parts. Kept apart
+// from bases: only consumers that know about collections (Fallout 4 object LOD) read them.
+struct CollectionPart {
+	uint32_t base = 0;  // STAT (0: its plugin is not loaded)
+	struct Placement {
+		std::array<float, 3> pos{}, rot{};  // radians
+		float scale = 1.0f;
+	};
+	std::vector<Placement> placements;
+};
+struct StaticCollection {
+	std::string editorId;
+	std::vector<CollectionPart> parts;
+};
+
 // LCTN: location hierarchy (EDID + parent LCTN PNAM), used for BOS location filters.
 struct Location {
 	std::string editorId;
@@ -130,6 +146,7 @@ struct WorldModel {
 	std::unordered_map<uint32_t, TextureSet> textureSets;
 	std::unordered_map<uint32_t, uint32_t> landTextures;  // LTEX -> its TXST (TNAM; 0: none)
 	std::unordered_map<uint32_t, Location> locations;
+	std::unordered_map<uint32_t, StaticCollection> collections;
 	std::unordered_map<uint32_t, Worldspace> worlds;
 	// The IDs above are runtime FormIDs (they follow the load order); these keys do not, for
 	// manifests and input hashes.

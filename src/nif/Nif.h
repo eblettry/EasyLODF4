@@ -17,6 +17,9 @@ struct Material {
 	enum class Shader : uint8_t { None, Lighting, Effect, Water, Sky, Other };
 	Shader shader = Shader::None;
 	std::array<std::string, 9> textures;  // BSShaderTextureSet slots (0 diffuse, 1 normal, 2 glow/skin, ...)
+	// Fallout 4: the material file the shader is named after (lower case, as stored; empty: none).
+	// The game takes textures and alpha settings from it rather than from the texture set.
+	std::string materialFile;
 	uint32_t shaderType = 0;
 	uint32_t flags1 = 0, flags2 = 0;      // SLSF1 / SLSF2
 	bool hasAlpha = false;
@@ -69,6 +72,13 @@ struct LodShape {
 	// vertices at the object's centre and the shader expands them, so the culling box and the
 	// shape's bounding sphere grow by this much.
 	float boundsPad = 0;
+
+	// Fallout 4 (writeObjectLod with fallout4): slot 7 specular / smoothness map, alpha testing
+	// (an "obj-at" shape: NiAlphaProperty at this threshold) and the shader's backlight power.
+	std::string specular;
+	bool alphaTest = false;
+	uint8_t alphaThreshold = 128;
+	float backlightPower = 0;
 };
 
 // SSE BSTriShape stores vertex and triangle counts as 16-bit fields.
@@ -86,7 +96,10 @@ inline bool shapeHasRoom(const LodShape& s, size_t vertices, size_t triangles)
 // segmentCount: segments per shape (16 at level 4, one per cell, which the engine hides
 // once that cell is loaded; 1 above). The writer orders triangles by segment.
 // Throws std::length_error for a shape over kMaxShapeVertices / kMaxShapeTriangles.
-std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const std::array<float, 3>& chunkCorner, float scale, uint32_t segmentCount);
+// fallout4: the game's own .bto layout (Fallout 4 NIF, tangents and no vertex colours, the BSSITS
+// segmentation of the game's tiles, its LOD shader values; alphaTest shapes get an NiAlphaProperty).
+std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const std::array<float, 3>& chunkCorner, float scale, uint32_t segmentCount,
+	bool fallout4 = false);
 
 // A plain static model (NiNode, BSTriShape with tangents, full precision) from LOD shapes in
 // world units, stored relative to origin. Shapes named *passthru get alpha testing. LOD-only

@@ -124,6 +124,7 @@ namespace {
 		std::vector<std::pair<uint32_t, TextureSet>> textureSets;
 		std::vector<std::pair<uint32_t, uint32_t>> landTextures;
 		std::vector<std::pair<uint32_t, Location>> locations;
+		std::vector<std::pair<uint32_t, StaticCollection>> collections;
 		std::vector<World> worlds;
 		std::vector<CellLoc> cellLocs;
 		std::vector<Ref> refs;
@@ -251,7 +252,7 @@ namespace {
 				++out.unresolved;
 			return g;
 		};
-		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("QUST") || kindOf(label).has_value(); };
+		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("QUST") || label == sig("SCOL") || kindOf(label).has_value(); };
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
 			if (auto kind = kindOf(r.type); kind && ctx.topLabel == r.type) {
@@ -274,6 +275,29 @@ namespace {
 							b.material = global(mato);
 				});
 				out.bases.emplace_back(id, std::move(b));
+			} else if (r.type == sig("SCOL") && ctx.topLabel == r.type) {
+				const uint32_t id = global(r.formId);
+				if (!id)
+					return;
+				// Parts: ONAM (the part's base) followed by DATA (its placements: position, rotation, scale; 28 bytes each).
+				StaticCollection c;
+				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+					if (t == sig("EDID"))
+						c.editorId = zstr(f);
+					else if (t == sig("ONAM") && f.size() >= 4)
+						c.parts.push_back({global(rd<uint32_t>(f, 0)), {}});
+					else if (t == sig("DATA") && !c.parts.empty() && c.parts.back().placements.empty())
+						for (size_t o = 0; o + 28 <= f.size(); o += 28) {
+							CollectionPart::Placement pl;
+							for (size_t k = 0; k < 3; ++k) {
+								pl.pos[k] = rd<float>(f, o + k * 4);
+								pl.rot[k] = rd<float>(f, o + 12 + k * 4);
+							}
+							pl.scale = rd<float>(f, o + 24);
+							c.parts.back().placements.push_back(pl);
+						}
+				});
+				out.collections.emplace_back(id, std::move(c));
 			} else if (r.type == sig("MATO") && ctx.topLabel == r.type) {
 				const uint32_t id = global(r.formId);
 				if (!id)
@@ -517,6 +541,8 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			m.landTextures[id] = set;
 		for (auto& [id, loc] : d.locations)
 			m.locations[id] = std::move(loc);
+		for (auto& [id, c] : d.collections)
+			m.collections[id] = std::move(c);
 		for (auto& w : d.worlds) {
 			s.worldOverrides.push_back(std::format("{}: {} ({} large refs)", lo.entry(pi).plugin.name(), w.editorId, w.largeRefs.size()));
 			auto& ws = m.worlds[w.id];

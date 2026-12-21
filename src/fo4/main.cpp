@@ -1,10 +1,12 @@
-// lodlite_fo4: Fallout 4 terrain LOD meshes from the game folder as it is deployed (Vortex, a manual
-// install), with no mod manager in between. For every worldspace the game draws LOD for (it has
-// LODSettings\<world>.lod) and that has LAND: the .btr tile of each LOD node whose terrain texture
-// the game already has, written to an output folder and a .zip to install as a mod. Textures are
-// not generated: the tiles use the installed terrain LOD textures, as the game's own tiles do.
+// lodlite_fo4: Fallout 4 terrain and object LOD from the game folder as it is deployed (Vortex, a
+// manual install), with no mod manager in between. For every worldspace the game draws LOD for (it
+// has LODSettings\<world>.lod): the terrain .btr tile of each LOD node whose terrain texture the
+// game already has, and the object .bto tiles of its LOD-bearing statics (fo4/ObjectLod), written
+// to an output folder and a .zip to install as a mod. Textures are not generated: terrain tiles use
+// the installed terrain LOD textures, object tiles each LOD model's own textures.
 #include "LodSettings.h"
 #include "TerrainTile.h"
+#include "ObjectLod.h"
 #include "esp/LoadOrder.h"
 #include "material/Material.h"
 #include "util/Files.h"
@@ -12,6 +14,7 @@
 #include "util/Text.h"
 #include "util/ZipWriter.h"
 #include "vfs/GameData.h"
+#include "world/Builder.h"
 #include "world/Terrain.h"
 
 #include <algorithm>
@@ -24,6 +27,7 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,7 +41,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.1.0-fo4-terrain";
+constexpr const char* kVersion = "0.2.0-fo4-objects";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -71,13 +75,13 @@ struct Options {
 	fs::path game, plugins, iniDir, out, zip, extractList;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
-	bool noZip = false, pause = false, canary = false;
+	bool noZip = false, pause = false, canary = false, noTerrain = false, noObjects = false;
 };
 
 void usage()
 {
 	std::printf(
-		"lodlite_fo4 %s: Fallout 4 terrain LOD meshes from your installed load order.\n\n"
+		"lodlite_fo4 %s: Fallout 4 terrain and object LOD from your installed load order.\n\n"
 		"Usage: lodlite_fo4 [options]\n"
 		"  --game <dir>        Fallout 4 folder (default: found through the registry / Steam)\n"
 		"  --plugins <file>    plugins.txt (default: %%LOCALAPPDATA%%\\Fallout4\\plugins.txt)\n"
@@ -89,6 +93,7 @@ void usage()
 		"  --extract <list>    copy the game files named in <list> (one Data path per line, a trailing\n"
 		"                      \\* for a whole folder) into a zip, with the materials and textures the\n"
 		"                      meshes and materials use (default zip: \"lodlite FO4 Extract.zip\")\n"
+		"  --no-terrain        leave out terrain LOD;  --no-objects  leave out object LOD\n"
 		"  --canary            test build: every generated tile is drawn bright pink, to check in game\n"
 		"                      that the game uses this output (default output: \"lodlite FO4 Canary\")\n\n"
 		"Install the .zip as a mod in Vortex (drag it onto the Mods page), or copy the output\n"
@@ -204,6 +209,8 @@ std::vector<std::string> meshReferences(const std::vector<uint8_t>& bytes)
 		auto ends = [&](const char* e) { const size_t n = std::strlen(e); return l.size() > n && l.compare(l.size() - n, n, e) == 0; };
 		if (ends(".bgsm") || ends(".bgem")) {
 			std::string m = vfs::normalizePath(l);
+			if (const size_t at = ("\\" + m).find("\\materials\\"); at != std::string::npos)
+				m = m.substr(at);  // an absolute build path that runs through Data\Materials
 			out.push_back(m.rfind("materials\\", 0) == 0 ? m : "materials\\" + m);
 		} else if (ends(".dds"))
 			out.push_back(material::textureDataPath(l));
@@ -344,9 +351,37 @@ int run(const Options& opt, FILE* log)
 		say("  note: " + p);
 
 	prepareOutput(opt.out);
+	// Files go to the output folder and the zip as each world finishes: object LOD of a whole load
+	// order is too large to hold in memory until the end.
+	std::optional<ZipWriter> zip;
+	if (!opt.noZip)
+		zip.emplace(opt.zip);
+	size_t written = 0;
+	auto emit = [&](std::map<std::string, std::vector<uint8_t>>& files) {
+		for (auto& [path, bytes] : files) {
+			std::string rel = path;  // Data paths are backslash-separated; '/' works on every platform
+			std::replace(rel.begin(), rel.end(), '\\', '/');
+			const fs::path target = opt.out / u8path(rel);
+			auto f = createFile(target, true);
+			f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+			finishFile(f, target);
+			if (zip)
+				zip->add(rel, bytes);
+			++written;
+		}
+		files.clear();
+	};
+
+	std::optional<world::WorldModel> model;  // objects: built once, for every world
+	if (!opt.noObjects) {
+		world::BuildStats bs{};
+		model = world::build(lo, &bs);
+		say(std::format("World: {} base objects, {} static collections ({:.1f} s)", model->bases.size(), model->collections.size(), seconds()));
+	}
+
 	std::map<std::string, std::vector<uint8_t>> files;  // Data-relative path -> bytes
 	std::mutex filesMutex;
-	size_t built = 0, noTexture = 0;
+	size_t built = 0, objectTiles = 0;
 	for (const auto& w : worldspaces(lo)) {
 		if (!opt.worlds.empty() && std::find(opt.worlds.begin(), opt.worlds.end(), lower(w.editorId)) == opt.worlds.end())
 			continue;
@@ -357,67 +392,83 @@ int run(const Options& opt, FILE* log)
 		}
 		std::fprintf(log, "%s: LOD settings from %s: south-west cell %d,%d, stride %d, levels %d-%d\n", w.editorId.c_str(),
 			data.origin(lod::lodSettingsPath(w.editorId)).c_str(), tree->swX, tree->swY, tree->stride, tree->minLevel, tree->maxLevel);
-		const auto terrain = world::Terrain::build(lo, w.id);
-		if (!terrain.cells())
-			continue;
-		const auto nodes = landNodes(terrain, *tree);
-		// Only nodes whose terrain texture is installed: a tile naming a missing texture would draw wrong.
-		std::vector<Node> todo;
-		for (const auto& n : nodes)
-			if (data.stamp(lod::terrainTexturePath(w.editorId, n.level, n.x, n.y, false, true)))
-				todo.push_back(n);
-		size_t worldBuilt = 0;
-		parallelFor(todo.size(), opt.threads, [&](size_t i) {
-			const auto& n = todo[i];
-			auto tile = lod::buildTerrainTile(terrain, n.level, n.x, n.y);
-			if (!tile)
-				return;
-			auto bytes = lod::writeTerrainTile(*tile, w.editorId, n.level, n.x, n.y, true, opt.canary ? kCanaryTexture : "");
-			std::lock_guard lock(filesMutex);
-			files[lod::terrainTilePath(w.editorId, n.level, n.x, n.y)] = std::move(bytes);
-			++worldBuilt;
-		});
-		built += worldBuilt;
-		noTexture += nodes.size() - todo.size();
-		say(std::format("{}: {} cells, {} tiles written (levels {}-{}), {} skipped without an installed terrain texture ({:.1f} s)", w.editorId,
-			terrain.cells(), worldBuilt, tree->minLevel, tree->maxLevel, nodes.size() - todo.size(), seconds()));
+		if (!opt.noTerrain) {
+			const auto terrain = world::Terrain::build(lo, w.id);
+			if (terrain.cells()) {
+				const auto nodes = landNodes(terrain, *tree);
+				// Only nodes whose terrain texture is installed: a tile naming a missing texture would draw wrong.
+				std::vector<Node> todo;
+				for (const auto& n : nodes)
+					if (data.stamp(lod::terrainTexturePath(w.editorId, n.level, n.x, n.y, false, true)))
+						todo.push_back(n);
+				size_t worldBuilt = 0;
+				parallelFor(todo.size(), opt.threads, [&](size_t i) {
+					const auto& n = todo[i];
+					auto tile = lod::buildTerrainTile(terrain, n.level, n.x, n.y);
+					if (!tile)
+						return;
+					auto bytes = lod::writeTerrainTile(*tile, w.editorId, n.level, n.x, n.y, true, opt.canary ? kCanaryTexture : "");
+					std::lock_guard lock(filesMutex);
+					files[lod::terrainTilePath(w.editorId, n.level, n.x, n.y)] = std::move(bytes);
+					++worldBuilt;
+				});
+				built += worldBuilt;
+				say(std::format("{}: terrain: {} cells, {} tiles (levels {}-{}), {} skipped without an installed terrain texture ({:.1f} s)", w.editorId,
+					terrain.cells(), worldBuilt, tree->minLevel, tree->maxLevel, nodes.size() - todo.size(), seconds()));
+				emit(files);
+			}
+		}
+		if (model) {
+			fo4::ObjectLodStats st;
+			fo4::ObjectLodOptions oo;
+			oo.threads = opt.threads;
+			if (opt.canary)
+				oo.diffuseOverride = kCanaryTexture;
+			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
+			if (st.tiles) {
+				say(std::format("{}: objects: {} placed statics, {} tiles, {} shapes, {} triangles ({:.1f} s)", w.editorId, st.refs, st.tiles, st.shapes,
+					st.triangles, seconds()));
+				size_t missingPlacements = 0;
+				for (auto& [m, n] : st.missingModels)
+					missingPlacements += n;
+				if (!st.missingModels.empty())
+					say(std::format("  {} LOD models are named but not installed ({} placements left out; listed in the log)", st.missingModels.size(), missingPlacements));
+				for (auto& [m, n] : st.missingModels)
+					std::fprintf(log, "    missing LOD model meshes\\%s (%zu placements)\n", m.c_str(), n);
+				if (!st.missingTextures.empty())
+					say(std::format("  {} textures are named but not installed (the LOD model parts using them are left out; listed in the log)", st.missingTextures.size()));
+				for (auto& [t, n] : st.missingTextures)
+					std::fprintf(log, "    missing texture %s (%zu LOD model parts)\n", t.c_str(), n);
+				for (auto& [m, n] : st.missingMaterials)
+					std::fprintf(log, "    missing material %s (%zu shapes use their own textures instead)\n", m.c_str(), n);
+				objectTiles += st.tiles;
+				emit(objects);
+			}
+		}
 	}
-	if (!built)
-		throw std::runtime_error("no terrain LOD tiles written (no worldspace with LOD settings, LAND and installed terrain textures)");
+	if (!built && !objectTiles)
+		throw std::runtime_error("no LOD tiles written (no worldspace with LOD settings and anything to draw)");
 	if (opt.canary) {
 		files[kCanaryTexture] = pinkDds();
-		say("CANARY build: all distant terrain from this output is drawn pink. Remove it after the test.");
+		emit(files);
+		say("CANARY build: everything distant from this output is drawn pink. Remove it after the test.");
 	}
 
 	const std::string readme = std::format(
-		"{}Terrain LOD meshes generated by lodlite_fo4 {} from {} active plugins.\n"
-		"{} tiles. Textures are not included: the tiles use the installed terrain LOD textures.\n"
-		"Install as a mod with priority over other terrain LOD meshes. Regenerate after changing\n"
-		"mods that edit landscape.\n",
-		opt.canary ? "CANARY TEST BUILD: every tile is drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built);
-	for (auto& [path, bytes] : files) {
-		std::string rel = path;  // Data paths are backslash-separated; '/' works on every platform
-		std::replace(rel.begin(), rel.end(), '\\', '/');
-		const fs::path target = opt.out / u8path(rel);
-		auto f = createFile(target, true);
-		f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-		finishFile(f, target);
-	}
+		"{}LOD generated by lodlite_fo4 {} from {} active plugins: {} terrain tiles, {} object tiles.\n"
+		"Terrain tiles use the installed terrain LOD textures; object tiles use each LOD model's own textures.\n"
+		"Install as a mod with priority over other LOD mods (it replaces their terrain and object LOD\n"
+		"tiles). Regenerate after changing mods that edit landscape or place objects with LOD.\n",
+		opt.canary ? "CANARY TEST BUILD: everything is drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
 	{
 		auto f = createFile(opt.out / kMarker);
 		f << readme;
 		finishFile(f, opt.out / kMarker);
 	}
-	say(std::format("written: {} ({} files)", pathU8(opt.out), files.size()));
-	if (!opt.noZip) {
-		ZipWriter zip(opt.zip);
-		for (auto& [path, bytes] : files) {
-			std::string name = path;
-			std::replace(name.begin(), name.end(), '\\', '/');
-			zip.add(name, bytes);
-		}
-		zip.add("lodlite-fo4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
-		zip.finish();
+	say(std::format("written: {} ({} files)", pathU8(opt.out), written));
+	if (zip) {
+		zip->add("lodlite-fo4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
+		zip->finish();
 		say("written: " + pathU8(opt.zip) + "  <- install this in Vortex (drag it onto the Mods page)");
 	}
 	say(std::format("done in {:.1f} s", seconds()));
@@ -466,6 +517,10 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.noZip = true;
 		else if (a == "--extract")
 			opt.extractList = u8path(value());
+		else if (a == "--no-terrain")
+			opt.noTerrain = true;
+		else if (a == "--no-objects")
+			opt.noObjects = true;
 		else if (a == "--canary")
 			opt.canary = true;
 		else if (a == "--world")

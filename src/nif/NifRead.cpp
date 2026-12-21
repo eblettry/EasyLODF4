@@ -137,6 +137,13 @@ namespace {
 			: dynamic_cast<BSWaterShaderProperty*>(shader)    ? Sh::Water
 			: dynamic_cast<BSSkyShaderProperty*>(shader)      ? Sh::Sky
 			                                                  : Sh::Other;
+		if (shader) {
+			std::string n = shader->name.get();
+			for (auto& c : n)
+				c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+			if (n.size() > 5 && (n.ends_with(".bgsm") || n.ends_with(".bgem")))
+				m.materialFile = n;
+		}
 		if (auto* ls = dynamic_cast<BSLightingShaderProperty*>(shader)) {
 			m.shaderType = ls->bslspShaderType;
 			m.flags1 = ls->shaderFlags1;
@@ -230,9 +237,18 @@ std::optional<std::vector<Mesh>> readMeshes(const std::vector<uint8_t>& bytes)
 	}
 }
 
-std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const std::array<float, 3>& corner, float kScale, uint32_t segmentCount)
+namespace {
+// nifly keeps a BSSubIndexTriShape's Fallout 4 segmentation protected; a pointer to the member
+// through a derived class reaches it without a cast.
+struct ObjectSegmentationAccess : BSSubIndexTriShape {
+	static constexpr auto member = &ObjectSegmentationAccess::segmentation;
+};
+}
+
+std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const std::array<float, 3>& corner, float kScale, uint32_t segmentCount,
+	bool fo4)
 {
-	NiVersion ver = NiVersion::getSSE();
+	NiVersion ver = fo4 ? NiVersion::getFO4() : NiVersion::getSSE();
 	NifFile nif;
 	nif.Create(ver);
 	auto& hdr = nif.GetHeader();
@@ -261,15 +277,17 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 		for (uint32_t t = 0; t < segmentOf.size(); ++t)
 			segmentOf[t] = t < s.segments.size() ? std::min<uint32_t>(s.segments[t], segmentCount - 1) : 0;
 		std::vector<BSGeometrySegmentData> segs(segmentCount);
+		std::vector<int> parts;  // Fallout 4: per triangle, in the written order
 		for (uint32_t t : segmentOrder(segmentOf, segs)) {
 			auto& v = s.triangles[t];
 			tris.emplace_back(static_cast<uint16_t>(v[0]), static_cast<uint16_t>(v[1]), static_cast<uint16_t>(v[2]));
+			parts.push_back(static_cast<int>(segmentOf[t]));
 		}
 
 		auto shape = std::make_unique<BSSubIndexTriShape>();
 		populateTriShape(*shape, verts, tris, &uvs, &norms);
 		shape->SetFullPrecision(false);
-		shape->SetVertexColors(true);
+		shape->SetVertexColors(!fo4);
 		for (size_t i = 0; i < s.colors.size() && i < shape->vertData.size(); ++i)
 			for (int c = 0; c < 4; ++c)
 				shape->vertData[i].colorData[c] = static_cast<uint8_t>(std::clamp(s.colors[i][c], 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -284,12 +302,25 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 			box.add(box.lo.x - s.boundsPad, box.lo.y - s.boundsPad, box.lo.z - s.boundsPad);
 			box.add(box.hi.x + s.boundsPad, box.hi.y + s.boundsPad, box.hi.z + s.boundsPad);
 		}
-		shape->SetSegments(segs);
+		if (fo4) {
+			// As the game's tiles: every segment of the level present (one per cell at level 4), an
+			// empty one starting at index 0.
+			NifSegmentationInfo inf;
+			for (uint32_t k = 0; k < segmentCount; ++k)
+				inf.segs.push_back({static_cast<int>(k), {}});
+			shape->SetSegmentation(inf, parts);
+			for (auto& seg : ((*shape).*ObjectSegmentationAccess::member).segments)
+				if (seg.numPrimitives == 0)
+					seg.startIndex = 0;
+		} else
+			shape->SetSegments(segs);
 
 		auto texset = std::make_unique<BSShaderTextureSet>(ver);
 		texset->textures[0].get() = s.diffuse;
 		texset->textures[1].get() = s.normal;
 		texset->textures[2].get() = s.glow;
+		if (fo4)
+			texset->textures[7].get() = s.specular;
 		const uint32_t texsetId = hdr.AddBlock(std::move(texset));
 
 		auto shader = std::make_unique<BSLightingShaderProperty>();
@@ -305,9 +336,26 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 			shader->specularStrength = 0.0f;
 			shader->glossiness = 80.0f;
 		}
+		if (fo4) {
+			// The game's object LOD tiles (and xLODGen's): these values, whatever the source materials say.
+			shader->glossiness = 1;  // smoothness
+			shader->subsurfaceRolloff = 0;
+			shader->rimlightPower = std::numeric_limits<float>::max();
+			shader->backlightPower = s.backlightPower;
+			shader->grayscaleToPaletteScale = 1;
+			shader->fresnelPower = 5;
+			shader->wetnessSpecScale = shader->wetnessSpecPower = shader->wetnessMinVar = -1;
+			shader->wetnessEnvmapScale = shader->wetnessFresnelPower = shader->wetnessMetalness = -1;
+		}
 		shader->textureSetRef.index = texsetId;
 		const uint32_t shaderId = hdr.AddBlock(std::move(shader));
 		shape->ShaderPropertyRef()->index = shaderId;
+		if (fo4 && s.alphaTest) {
+			auto alpha = std::make_unique<NiAlphaProperty>();
+			alpha->flags = 0x12EC;  // alpha testing, greater than threshold, as the game's tiles
+			alpha->threshold = s.alphaThreshold;
+			shape->AlphaPropertyRef()->index = hdr.AddBlock(std::move(alpha));
+		}
 
 		if (s.largeRef) {
 			// The engine finds it by name (SkyrimSE.exe: GetExtraData("DOLRED")); unnamed, the shape is not
