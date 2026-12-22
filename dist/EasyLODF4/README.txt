@@ -1,14 +1,14 @@
 EasyLODF4 (experimental) - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
 ===============================================================================================================================
 
-How to use it (NEW in 0.7)
+How to use it
   Double-click EasyLODF4.exe: a window opens. Tick what to build, set the grass sliders,
   press Build LOD, and install the .zip it makes in Vortex (drag it onto the Mods page) with
   priority over other LOD mods. Your choices are kept in EasyLODF4.ini next to the program.
   The test choice at the bottom makes a "canary" build that draws one part bright pink, to
   check it shows in game. The .bat files and command-line options still work as before.
 
-  Object texture sheet (NEW in 0.9): the textures of distant objects are packed into a few
+  Object texture sheet: the textures of distant objects are packed into a few
   shared sheets (textures\terrain\<world>\objects\easylodf4_objects*.dds), as the game's own
   LOD and DynDOLOD do: fewer draw calls and less video memory, so smoother frame rate. The
   setting is the largest size a texture is kept at: 256 (as the game's own LOD), 512 (default,
@@ -26,7 +26,7 @@ How to use it (NEW in 0.7)
     Density    how close together the grass cards are (Normal: one every 256 units).
     Thickness  how many tufts each card is filled with (for thick grass mods, go higher).
     Height     draws the grass taller than its models.
-    Grass carpet (NEW in 0.8): flat patches of grass seen from above, laid on the ground where
+    Grass carpet: flat patches of grass seen from above, laid on the ground where
     grass grows thickly, so dense grass reads as a continuous mat in the distance and not as
     cards with bare ground between them.
     Include rubble and debris kinds: some "grass" in the game is rubble, rock shards or
@@ -38,24 +38,24 @@ What it does
   that is what it sees): your active plugins from plugins.txt, loose files and BA2 archives.
   For every worldspace with distant LOD it builds:
     - terrain LOD meshes, from the final landscape heights of your load order;
-    - object LOD (NEW in 0.2): distant buildings, rocks, trees, bridges... from every placed
+    - object LOD: distant buildings, rocks, trees, bridges... from every placed
       object whose base names LOD models, static collections included, using the LOD models
       and materials your load order has (mods that add LOD models to their objects count).
-    - generated LOD (NEW in 0.3): large objects no mod gives a LOD model (cliffs, rock piles,
+    - generated LOD: large objects no mod gives a LOD model (cliffs, rock piles,
       houses, electrical towers, unique buildings...) get one made by simplifying their full
       model. Trees, plants, water, effects and small objects are left out. Turn it off with
       the "LOD for large objects" box if frame rate suffers.
-    - your save (NEW in 0.4): it reads the newest save in Documents\My Games\Fallout4\Saves,
+    - your save: it reads the newest save in Documents\My Games\Fallout4\Saves,
       only to see which quest-switched objects are there in your game (the Prydwen, where the
       Constitution is...) and what you scrapped, and builds LOD to match. Rebuild after big
       quest events. EasyLODF4.exe --save "path\to\save.fos" picks another save;
       --no-save reads none. Saves are only read, never changed.
-    - your settlements (NEW in 0.5): what you built in workshop mode is in your save too:
+    - your settlements: what you built in workshop mode is in your save too:
       walls, floors, roofs and other pieces get generated LOD models, so your settlements show
       from a distance. Crops, furniture, lights and small clutter are left out. Rebuild after
       building more. --no-settlements leaves them out. "Canary test (pink settlements).bat"
       draws only them pink, to check.
-    - grass (NEW in 0.6): distant grass billboards in the nearest LOD level, where your
+    - grass: distant grass billboards in the nearest LOD level, where your
       landscape textures grow grass, following the game's own grass rules (which grass each
       texture grows, slope, water, density) from your load order, so grass mods count. Each
       card shows a patch of that grass, drawn from its own model and texture into
@@ -64,10 +64,17 @@ What it does
   It never changes anything in your game folder: it only writes its own output folder.
 
 
-  Not included yet: terrain LOD textures and an object texture atlas (object tiles use each LOD
-  model's own textures, which costs more draw calls than an atlas), hiding object parts that are
-  under the ground, and player-built settlements (no LOD tool can include those: they live in
-  your save, not in plugins; 0.5 reads them from the save).
+    - colours as the game shows them: material swaps (red pipes, the painted Corvega
+      smokestack, blue-metal skyscrapers...) and palette-coloured materials (bricks) are
+      baked into the LOD textures.
+
+  Not included yet: terrain LOD textures from your landscape texture mods (distant terrain
+  keeps the game's own), and hiding object parts that are under the ground.
+
+  Big builds: Maximum detail with the 1024 texture sheet makes several GB of output and can
+  cost frame rate in the distance; High with the 512 sheet is a good start. If Vortex refuses
+  a very large zip, zip the contents of the "EasyLODF4 Output" folder with 7-Zip and install
+  that instead.
 
   Object LOD replaces the object LOD of other mods (BNS Trees ships its own): give this mod
   priority over them. Trees and other objects those mods give LOD models to are still built,

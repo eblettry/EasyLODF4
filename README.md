@@ -13,7 +13,8 @@ MO2 needed) and builds, from the load order as installed:
   Constitution), scrapped objects left out, and **settlement builds** given LOD;
 - **grass LOD**: grass billboards and a grass carpet laid on the ground, from each landscape
   texture's grass, with density, thickness and height settings;
-- a shared **object texture sheet** (256/512/1024 pixels a texture), as the game's own LOD.
+- a shared **object texture sheet** (256/512/1024 pixels a texture), as the game's own LOD;
+- **colours as in game**: material swaps (MSWP) and grayscale-to-palette materials baked in.
 
 The output is one folder and a .zip to install as a mod, with no plugin. Status: experimental,
 tested in game by one user on a large load order.
