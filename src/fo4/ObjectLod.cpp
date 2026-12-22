@@ -253,16 +253,10 @@ private:
 				}
 				return false;
 			});
-			// Cut-outs that make most of the model (a truss bridge on stone abutments, a grated
-			// tower) are kept with its opaque surfaces; the odd railing or fence on a building is not.
-			size_t opaqueTris = 0, cutTris = 0;
-			for (const auto& m : *meshes)
-				opaqueTris += m.triangles.size();
-			for (const auto& m : cutouts)
-				cutTris += m.triangles.size();
-			if (cutTris >= opaqueTris)
-				for (auto& m : cutouts)
-					meshes->push_back(std::move(m));
+			// Cut-outs are kept: rusted hull plates and corrugated walls with holes (the FMS
+			// Northern Star, the Warwick shell buildings), truss bridges and grated towers are cut-outs.
+			for (auto& m : cutouts)
+				meshes->push_back(std::move(m));
 			*meshes = lod::simplifyModel(*meshes, generated->first, autoLod_);
 		}
 		std::vector<Part> parts;
