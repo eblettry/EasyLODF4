@@ -30,6 +30,10 @@ struct ObjectLodStats {
 struct ObjectLodOptions {
 	std::string diffuseOverride;  // non-empty: every shape draws this texture (canary test builds)
 	unsigned threads = 0;
+	// true: every reference not deleted or disabled by its own flag, enable parents not followed,
+	// as the game's own LOD and xLODGen do (the Prydwen and other quest-enabled structures are
+	// drawn). false: only references present whatever quests do (lodlite's Skyrim rule).
+	bool includeSwitchable = true;
 };
 
 // Tiles of the worldspace, by Data path (meshes\terrain\<world>\objects\<world>.L.x.y.bto).

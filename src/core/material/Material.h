@@ -36,6 +36,8 @@ struct Material {
 
 	// Lighting only.
 	std::string rootMaterial;  // template this material was made from (informational)
+	bool rimLighting = false, subsurfaceLighting = false, backLighting = false;
+	float rimPower = 2, backLightPower = 0, subsurfaceRolloff = 0.3f;  // tree LOD leaves light up from behind with backLightPower
 	bool specularEnabled = false;
 	std::array<float, 3> specularColor{1, 1, 1};
 	float specularMult = 1, smoothness = 1;

@@ -1,5 +1,6 @@
 #include "ObjectLod.h"
 
+#include "esp/Format.h"
 #include "material/Material.h"
 #include "Nif.h"
 #include "util/Parallel.h"
@@ -70,7 +71,8 @@ struct Look {
 	std::string diffuse, normal, specular;
 	bool alphaTest = false, twoSided = false;
 	uint8_t threshold = 128;
-	auto tie() const { return std::tie(diffuse, normal, specular, alphaTest, twoSided, threshold); }
+	float backlightPower = 0;  // leaves lit from behind (tree LOD materials)
+	auto tie() const { return std::tie(diffuse, normal, specular, alphaTest, twoSided, threshold, backlightPower); }
 	bool operator<(const Look& o) const { return tie() < o.tie(); }
 };
 
@@ -174,6 +176,7 @@ private:
 		l.alphaTest = mat->alphaTest;
 		l.threshold = mat->alphaTestRef;
 		l.twoSided = mat->twoSided;
+		l.backlightPower = mat->backLightPower;
 		return l;
 	}
 
@@ -227,7 +230,10 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	// (expanded the way the game's generator does: each part placed by the reference's transform).
 	std::vector<Instance> instances;
 	for (auto& [id, ref] : refs) {
-		if (!ref->alwaysPresent())
+		// What the game's own LOD and xLODGen show: every reference not deleted or disabled by its
+		// own flag. Enable parents are not followed, so quest-enabled structures such as the Prydwen
+		// are drawn (a static LOD tile cannot follow the save's state either way).
+		if (options.includeSwitchable ? (ref->flags & (esp::RecFlag::Deleted | esp::RecFlag::InitiallyDisabled)) != 0 : !ref->alwaysPresent())
 			continue;
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {
@@ -305,6 +311,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					s.flags1 = kFlags1;
 					s.flags2 = kFlags2 | (part.look.twoSided ? kTwoSided : 0);
 					s.clampMode = 3;  // its own texture, which may tile
+					s.backlightPower = part.look.backlightPower;
 					list.push_back(std::move(s));
 				}
 				nif::LodShape& s = list.back();

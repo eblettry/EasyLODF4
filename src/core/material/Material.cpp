@@ -93,8 +93,11 @@ namespace {
 		m.wrinkles = r.str();
 		m.displacement = r.str();
 		r.skip(1);  // enable editor alpha ref
-		// rim lighting, rim power, back light power, subsurface lighting, its rolloff
-		r.skip(1 + 4 + 4 + 1 + 4);
+		m.rimLighting = r.flag();
+		m.rimPower = r.f32();
+		m.backLightPower = r.f32();
+		m.subsurfaceLighting = r.flag();
+		m.subsurfaceRolloff = r.f32();
 		m.specularEnabled = r.flag();
 		m.specularColor = r.color();
 		m.specularMult = r.f32();
@@ -109,7 +112,7 @@ namespace {
 		m.emitMult = r.f32();
 		m.modelSpaceNormals = r.flag();
 		r.skip(1);  // external emittance
-		r.skip(1);  // back lighting (version < 8)
+		m.backLighting = r.flag();  // (version < 8)
 		m.receiveShadows = r.flag();
 		r.skip(1);  // hide secret
 		m.castShadows = r.flag();
