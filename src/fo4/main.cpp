@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.9.2";
+constexpr const char* kVersion = "0.9.3";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -561,6 +561,10 @@ int run(const Options& opt, FILE* log)
 			oo.grass.carpet = !opt.noCarpet;
 			oo.atlasTile = opt.atlasTile;
 			fo4::applyLodDetail(oo.autoLod, opt.lodDetail);
+			if (!opt.canary)
+				std::fprintf(log, "%s: large object detail %s, texture sheet %s\n", w.editorId.c_str(),
+					std::array{"normal", "high", "ultra", "maximum"}[std::clamp(opt.lodDetail, 0, 3)],
+					opt.atlasTile ? std::format("up to {} pixels", opt.atlasTile).c_str() : "off");
 			oo.upgradeLevels = fo4::lodDetail(opt.lodDetail).upgradeLevels;
 			oo.upgradeMinSize = fo4::lodDetail(opt.lodDetail).upgradeMinSize;
 			oo.grass.carpetSpacing = std::max(opt.grassSpacing, 192.0f);

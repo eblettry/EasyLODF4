@@ -80,7 +80,7 @@ namespace {
 uint64_t AutoLodConfig::key() const
 {
 	Fnv h;
-	h.add(enabled).add(3);  // generator version (bump when simplifyModel changes); 3: area-weighted per-shape budgets, permissive + sloppy fallback, no refraction shapes; 2: budget by size class
+	h.add(enabled).add(4);  // 4: keepUvs falls back to permissive when over budget;  // generator version (bump when simplifyModel changes); 3: area-weighted per-shape budgets, permissive + sloppy fallback, no refraction shapes; 2: budget by size class
 	for (int i = 0; i < 4; ++i)
 		h.add(minSize[i]).add(maxError[i]);
 	if (keepUvs)
@@ -129,7 +129,25 @@ std::optional<std::pair<int, std::string>> parseAutoLodPath(const std::string& p
 	return std::pair{level, "meshes\\" + p.substr(kPrefix.size() + 2)};
 }
 
+namespace {
+std::vector<nif::Mesh> simplifyModelOnce(const std::vector<nif::Mesh>& full, int levelIdx, const AutoLodConfig& cfg);
+}
+
 std::vector<nif::Mesh> simplifyModel(const std::vector<nif::Mesh>& full, int levelIdx, const AutoLodConfig& cfg)
+{
+	auto out = simplifyModelOnce(full, levelIdx, cfg);
+	// Keeping the texture mapping can stall above the budget (many seams): rather than no model,
+	// the permissive way that always gets there.
+	if (out.empty() && cfg.keepUvs) {
+		AutoLodConfig loose = cfg;
+		loose.keepUvs = false;
+		out = simplifyModelOnce(full, levelIdx, loose);
+	}
+	return out;
+}
+
+namespace {
+std::vector<nif::Mesh> simplifyModelOnce(const std::vector<nif::Mesh>& full, int levelIdx, const AutoLodConfig& cfg)
 {
 	levelIdx = std::clamp(levelIdx, 0, 3);
 	struct Part {
@@ -216,6 +234,8 @@ std::vector<nif::Mesh> simplifyModel(const std::vector<nif::Mesh>& full, int lev
 	if (triangles <= cfg.budgets.back().triangles[levelIdx])
 		return out;
 	return {};
+}
+
 }
 
 }

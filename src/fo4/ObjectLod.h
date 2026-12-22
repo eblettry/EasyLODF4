@@ -69,7 +69,7 @@ struct LodDetail {
 };
 inline LodDetail lodDetail(int step)
 {
-	constexpr LodDetail kSteps[] = {{1, 1, 0, 0}, {2, 0.7f, 0, 0}, {3.5f, 0.55f, 1, 4096}, {6, 0.4f, 2, 2048}};
+	constexpr LodDetail kSteps[] = {{1, 1, 0, 0}, {2, 0.7f, 0, 0}, {3.5f, 0.55f, 1, 1024}, {6, 0.4f, 2, 512}};
 	return kSteps[step < 0 ? 0 : step > 3 ? 3 : step];
 }
 inline void applyLodDetail(lod::AutoLodConfig& c, int step)
