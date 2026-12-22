@@ -1,4 +1,5 @@
 #include "GrassAtlas.h"
+#include "util/Parallel.h"
 
 #include <algorithm>
 #include <array>
@@ -439,24 +440,26 @@ double coverage(const Image& img, float ref, float scale)
 	return double(n) / (size_t(img.w) * img.h);
 }
 
-void appendBc3(const Image& img, std::vector<uint8_t>& out)
+void appendBc3(const Image& img, std::vector<uint8_t>& out, unsigned threads)
 {
 	const int bw = (img.w + 3) / 4, bh = (img.h + 3) / 4;
-	uint8_t px[16][4], blk[16];
-	for (int by = 0; by < bh; ++by)
+	const size_t start = out.size();
+	out.resize(start + size_t(bw) * bh * 16);
+	parallelFor(size_t(bh), bh >= 64 ? threads : 1, [&](size_t by) {
+		uint8_t px[16][4];
 		for (int bx = 0; bx < bw; ++bx) {
 			for (int i = 0; i < 16; ++i) {
-				const int x = std::min(img.w - 1, bx * 4 + i % 4), y = std::min(img.h - 1, by * 4 + i / 4);
+				const int x = std::min(img.w - 1, bx * 4 + i % 4), y = std::min(img.h - 1, static_cast<int>(by) * 4 + i / 4);
 				std::memcpy(px[i], &img.rgba[(size_t(y) * img.w + x) * 4], 4);
 			}
-			encodeBlock(px, blk);
-			out.insert(out.end(), blk, blk + 16);
+			encodeBlock(px, &out[start + (by * bw + bx) * 16]);
 		}
+	});
 }
 
 }
 
-std::vector<uint8_t> writeDdsBc3(const Image& top, float coverageRef)
+std::vector<uint8_t> writeDdsBc3(const Image& top, float coverageRef, unsigned threads)
 {
 	std::vector<Image> mips{top};
 	while (mips.back().w > 1 || mips.back().h > 1)
@@ -487,7 +490,7 @@ std::vector<uint8_t> writeDdsBc3(const Image& top, float coverageRef)
 	put(84, fourcc("DXT5"));
 	put(108, 0x1000 | 0x8 | 0x400000);  // texture, complex, mipmap
 	for (const auto& m : mips)
-		appendBc3(m, out);
+		appendBc3(m, out, threads);
 	return out;
 }
 

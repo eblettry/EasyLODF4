@@ -10,6 +10,7 @@ struct ToolOptions {
 	std::filesystem::path game, plugins, iniDir, out, zip, extractList, save;
 	bool noSave = false, noSettlements = false, noGrass = false, grassDebris = false, noCarpet = false;
 	float grassSpacing = 256, grassFullness = 1, grassHeight = 1;
+	uint32_t atlasTile = 512;  // the object texture sheet's largest slot (0: no sheet)
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
 	bool noZip = false, pause = false, canary = false, canaryGenerated = false, canaryBuilt = false, canaryGrass = false, noTerrain = false, noObjects = false, noGenerated = false;

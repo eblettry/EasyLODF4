@@ -2,6 +2,7 @@
 
 #include "AutoLod.h"
 #include "GrassAtlas.h"
+#include "TexAtlas.h"
 #include "esp/Format.h"
 #include "material/Material.h"
 #include "Nif.h"
@@ -107,6 +108,7 @@ struct Look {
 	uint8_t threshold = 128;
 	float backlightPower = 0;  // leaves lit from behind (tree LOD materials)
 	bool blended = false, decal = false;  // only to leave such surfaces out of generated models
+	std::array<float, 2> uvScale{1, 1}, uvOffset{0, 0};  // the material's, applied to the UVs when loaded
 	auto tie() const { return std::tie(diffuse, normal, specular, alphaTest, twoSided, threshold, backlightPower); }
 	bool operator<(const Look& o) const { return tie() < o.tie(); }
 };
@@ -114,6 +116,7 @@ struct Look {
 struct Part {
 	Look look;
 	nif::Mesh mesh;
+	std::optional<std::array<float, 2>> atlasShift;  // UVs within one repeat: the shift into [0, 1] (can go in the atlas)
 };
 
 // Parsed LOD models, shared between threads.
@@ -186,6 +189,10 @@ private:
 				continue;
 			}
 			p.mesh = std::move(m);
+			if (p.look.uvScale != std::array<float, 2>{1, 1} || p.look.uvOffset != std::array<float, 2>{0, 0})
+				for (auto& uv : p.mesh.uvs)
+					uv = {uv[0] * p.look.uvScale[0] + p.look.uvOffset[0], uv[1] * p.look.uvScale[1] + p.look.uvOffset[1]};
+			p.atlasShift = uvShiftIntoRepeat(p.mesh.uvs);
 			parts.push_back(std::move(p));
 		}
 		return parts;
@@ -202,6 +209,8 @@ private:
 		l.twoSided = m.flags2 & 0x10;
 		l.blended = m.hasAlpha && (m.alphaFlags & 1) && !l.alphaTest;
 		l.decal = m.flags1 & (0x04000000 | 0x08000000);  // SLSF1 decal, dynamic decal
+		l.uvScale = m.uvScale;
+		l.uvOffset = m.uvOffset;
 		if (m.materialFile.empty())
 			return l;
 		// The game draws what the material file says.
@@ -238,6 +247,8 @@ private:
 		l.backlightPower = mat->backLightPower;
 		l.blended = mat->alphaBlend;
 		l.decal = mat->decal;
+		l.uvScale = {mat->uScale, mat->vScale};
+		l.uvOffset = {mat->uOffset, mat->vOffset};
 		return l;
 	}
 
@@ -690,6 +701,29 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		work.push_back({k, &v});
 	const std::string folder = "meshes\\terrain\\" + lower(worldEditorId) + "\\objects\\";
 
+	// The texture sheet: every texture a part maps once goes in it (not in test builds, which
+	// draw their own texture).
+	const bool canary = !options.diffuseOverride.empty() || !options.generatedDiffuseOverride.empty() || !options.builtDiffuseOverride.empty();
+	std::optional<TexAtlas> atlas;
+	if (options.atlasTile && !canary) {
+		std::set<std::string> used;
+		for (const auto& [k, v] : tiles)
+			for (const Placed& p : v)
+				used.insert(*p.model);
+		std::set<TexKey> keys;
+		for (const auto& path : used)
+			if (const auto* parts = models.get(path))
+				for (const Part& part : *parts)
+					if (part.atlasShift)
+						keys.insert({part.look.diffuse, part.look.normal, part.look.specular, part.look.alphaTest});
+		atlas.emplace(assets, options.atlasTile, grassFolder, options.threads);
+		atlas->build(keys, out);
+		stats.atlasTextures = atlas->stats().textures;
+		stats.atlasPages = atlas->stats().pages;
+		stats.atlasBytes = atlas->stats().bytes;
+		stats.atlasUnreadable = atlas->stats().unreadable;
+	}
+
 	parallelFor(work.size(), options.threads, [&](size_t w) {
 		const TileKey key = work[w].first;
 		const std::array<float, 3> corner{key.x * kCell, key.y * kCell, 0.0f};
@@ -713,18 +747,24 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					look.diffuse = options.generatedDiffuseOverride;
 				if (p.instance->built && !options.builtDiffuseOverride.empty())
 					look.diffuse = options.builtDiffuseOverride;
+				const TexSlot* slot = atlas && part.atlasShift ? atlas->find({part.look.diffuse, part.look.normal, part.look.specular, part.look.alphaTest}) : nullptr;
+				if (slot) {
+					look.diffuse = atlas->diffusePath(slot->page);
+					look.normal = atlas->normalPath(slot->page);
+					look.specular = atlas->specularPath(slot->page);
+				}
 				auto& list = byLook[look];
 				if (list.empty() || !nif::shapeHasRoom(list.back(), m.positions.size(), m.triangles.size())) {
 					nif::LodShape s;
 					s.name = part.look.alphaTest ? "obj-at" : "obj";
 					s.diffuse = options.diffuseOverride.empty() ? look.diffuse : options.diffuseOverride;
-					s.normal = part.look.normal;
-					s.specular = part.look.specular;
+					s.normal = look.normal;
+					s.specular = look.specular;
 					s.alphaTest = part.look.alphaTest;
 					s.alphaThreshold = part.look.threshold;
 					s.flags1 = kFlags1;
 					s.flags2 = kFlags2 | (part.look.twoSided ? kTwoSided : 0);
-					s.clampMode = 3;  // its own texture, which may tile
+					s.clampMode = slot ? 0 : 3;  // a slot of the sheet, or its own texture, which may tile
 					s.backlightPower = part.look.backlightPower;
 					list.push_back(std::move(s));
 				}
@@ -734,7 +774,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					const auto r = apply(rot, m.positions[i]);
 					s.positions.push_back({pos[0] + scale * r[0], pos[1] + scale * r[1], pos[2] + scale * r[2]});
 					s.normals.push_back(apply(rot, m.normals[i]));
-					s.uvs.push_back(m.uvs[i]);
+					s.uvs.push_back(slot ? TexAtlas::map(*slot, {m.uvs[i][0] - (*part.atlasShift)[0], m.uvs[i][1] - (*part.atlasShift)[1]}) : m.uvs[i]);
 				}
 				for (auto& t : m.triangles) {
 					s.triangles.push_back({t[0] + base, t[1] + base, t[2] + base});

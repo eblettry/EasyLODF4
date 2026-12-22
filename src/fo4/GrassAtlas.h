@@ -62,7 +62,7 @@ GrassAtlas packGrassAtlas(const std::vector<const Image*>& cards);
 // DXT5 (BC3) DDS with a full mip chain. coverageRef > 0: each mip's alpha is rescaled so the share
 // of pixels at or above it stays that of the top level (alpha-tested grass does not thin out with
 // distance).
-std::vector<uint8_t> writeDdsBc3(const Image& top, float coverageRef = 0);
+std::vector<uint8_t> writeDdsBc3(const Image& top, float coverageRef = 0, unsigned threads = 1);
 
 // A flat tangent-space normal map (the cards are lit by their vertex normals, which point up).
 std::vector<uint8_t> flatNormalDds();

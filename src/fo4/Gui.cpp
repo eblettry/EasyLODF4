@@ -34,6 +34,7 @@ enum : int {
 	IdThicknessText,
 	IdHeightText,
 	IdTest,
+	IdAtlas,
 	IdBuild,
 	IdOpen,
 	IdLog,
@@ -45,6 +46,9 @@ constexpr std::array<float, 5> kSpacing = {512, 384, 256, 192, 128};
 constexpr std::array<const wchar_t*, 5> kSpacingName = {L"Sparse", L"Light", L"Normal", L"Dense", L"Very dense"};
 constexpr std::array<float, 6> kFullness = {0.5f, 1, 1.5f, 2, 3, 4};
 constexpr std::array<float, 7> kHeight = {0.75f, 1, 1.25f, 1.5f, 1.75f, 2, 2.5f};
+constexpr std::array<uint32_t, 4> kAtlasTile = {0, 256, 512, 1024};
+constexpr std::array<const wchar_t*, 4> kAtlasName = {L"Off: each object its own full textures", L"256 pixels a texture (as the game's own LOD)",
+	L"512 pixels a texture (sharper)", L"1024 pixels a texture (sharpest, biggest files)"};
 constexpr std::array<const wchar_t*, 5> kTests = {L"Normal build", L"Test: everything distant drawn pink", L"Test: generated LOD drawn pink",
 	L"Test: settlement builds drawn pink", L"Test: grass drawn pink"};
 
@@ -76,7 +80,7 @@ std::filesystem::path iniPath() { return g->exeDir / "EasyLODF4.ini"; }
 
 std::map<std::string, int> loadSettings()
 {
-	std::map<std::string, int> s = {{"terrain", 1}, {"objects", 1}, {"generated", 1}, {"save", 1}, {"settlements", 1}, {"grass", 1}, {"debris", 0}, {"carpet", 1},
+	std::map<std::string, int> s = {{"terrain", 1}, {"objects", 1}, {"generated", 1}, {"save", 1}, {"settlements", 1}, {"grass", 1}, {"debris", 0}, {"carpet", 1}, {"atlas", 2},
 		{"density", 2}, {"thickness", 1}, {"height", 1}, {"test", 0}};
 	std::ifstream f(iniPath());
 	std::string line;
@@ -101,7 +105,7 @@ void saveSettings()
 	std::ofstream f(iniPath());
 	f << "terrain=" << checked(IdTerrain) << "\nobjects=" << checked(IdObjects) << "\ngenerated=" << checked(IdGenerated) << "\nsave=" << checked(IdSave)
 	  << "\nsettlements=" << checked(IdSettlements) << "\ngrass=" << checked(IdGrass) << "\ndebris=" << checked(IdDebris) << "\ncarpet=" << checked(IdCarpet) << "\ndensity=" << slider(IdDensity)
-	  << "\nthickness=" << slider(IdThickness) << "\nheight=" << slider(IdHeight) << "\ntest=" << testChoice() << "\n";
+	  << "\nthickness=" << slider(IdThickness) << "\nheight=" << slider(IdHeight) << "\ntest=" << testChoice() << "\natlas=" << static_cast<int>(SendMessageW(g->c[IdAtlas], CB_GETCURSEL, 0, 0)) << "\n";
 }
 
 void updateLabels()
@@ -118,6 +122,7 @@ void updateLabels()
 	EnableWindow(g->c[IdGenerated], objects);
 	EnableWindow(g->c[IdSettlements], objects && save);
 	EnableWindow(g->c[IdGrass], objects);
+	EnableWindow(g->c[IdAtlas], objects);
 	for (int id : {IdDebris, IdCarpet, IdDensity, IdThickness, IdHeight, IdDensityText, IdThicknessText, IdHeightText})
 		EnableWindow(g->c[id], grass);
 }
@@ -144,6 +149,7 @@ void startBuild()
 	o.noGrass = !checked(IdGrass);
 	o.grassDebris = checked(IdDebris);
 	o.noCarpet = !checked(IdCarpet);
+	o.atlasTile = kAtlasTile[std::clamp(static_cast<int>(SendMessageW(g->c[IdAtlas], CB_GETCURSEL, 0, 0)), 0, static_cast<int>(kAtlasTile.size()) - 1)];
 	o.grassSpacing = kSpacing[std::clamp(slider(IdDensity), 0, 4)];
 	o.grassFullness = kFullness[std::clamp(slider(IdThickness), 0, 5)];
 	o.grassHeight = kHeight[std::clamp(slider(IdHeight), 0, 6)];
@@ -203,36 +209,41 @@ HWND trackbar(int x, int y, int w, int id, int stops, int pos)
 void createControls()
 {
 	const auto s = loadSettings();
-	add(L"BUTTON", L"What to build", BS_GROUPBOX, 10, 8, 660, 92, -1);
+	add(L"BUTTON", L"What to build", BS_GROUPBOX, 10, 8, 660, 120, -1);
 	check(L"Terrain LOD", 24, 28, 150, IdTerrain, s.at("terrain"));
 	check(L"Object LOD", 184, 28, 150, IdObjects, s.at("objects"));
 	check(L"LOD for large objects without one", 344, 28, 310, IdGenerated, s.at("generated"));
 	check(L"Follow my newest save (quest state, scrapping)", 24, 52, 320, IdSave, s.at("save"));
 	check(L"My settlement builds (from the save)", 344, 52, 310, IdSettlements, s.at("settlements"));
-	add(L"STATIC", L"Install the .zip it makes in Vortex, with priority over other LOD mods.", 0, 24, 76, 630, 18, -1);
+	add(L"STATIC", L"Object texture sheet:", 0, 24, 80, 140, 20, -1);
+	HWND atlas = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 168, 76, 330, 200, IdAtlas);
+	for (const wchar_t* t : kAtlasName)
+		SendMessageW(atlas, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
+	SendMessageW(atlas, CB_SETCURSEL, std::clamp(s.at("atlas"), 0, static_cast<int>(kAtlasName.size()) - 1), 0);
+	add(L"STATIC", L"Install the .zip it makes in Vortex, with priority over other LOD mods.", 0, 24, 104, 630, 18, -1);
 
-	add(L"BUTTON", L"Grass", BS_GROUPBOX, 10, 108, 660, 196, -1);
-	check(L"Grass billboards in the nearest LOD", 24, 128, 300, IdGrass, s.at("grass"));
-	check(L"Include rubble and debris kinds", 344, 128, 310, IdDebris, s.at("debris"));
-	check(L"Grass carpet on the ground under thick grass", 24, 150, 330, IdCarpet, s.at("carpet"));
-	add(L"STATIC", L"Density:", 0, 24, 186, 80, 20, -1);
-	trackbar(104, 182, 260, IdDensity, 5, s.at("density"));
-	add(L"STATIC", L"", 0, 372, 186, 290, 20, IdDensityText);
-	add(L"STATIC", L"Thickness:", 0, 24, 220, 80, 20, -1);
-	trackbar(104, 216, 260, IdThickness, 6, s.at("thickness"));
-	add(L"STATIC", L"", 0, 372, 220, 290, 20, IdThicknessText);
-	add(L"STATIC", L"Height:", 0, 24, 254, 80, 20, -1);
-	trackbar(104, 250, 260, IdHeight, 7, s.at("height"));
-	add(L"STATIC", L"", 0, 372, 254, 290, 20, IdHeightText);
-	add(L"STATIC", L"Denser and thicker grass looks fuller, but makes bigger files and costs frame rate.", 0, 24, 282, 630, 18, -1);
+	add(L"BUTTON", L"Grass", BS_GROUPBOX, 10, 136, 660, 196, -1);
+	check(L"Grass billboards in the nearest LOD", 24, 156, 300, IdGrass, s.at("grass"));
+	check(L"Include rubble and debris kinds", 344, 156, 310, IdDebris, s.at("debris"));
+	check(L"Grass carpet on the ground under thick grass", 24, 178, 330, IdCarpet, s.at("carpet"));
+	add(L"STATIC", L"Density:", 0, 24, 214, 80, 20, -1);
+	trackbar(104, 210, 260, IdDensity, 5, s.at("density"));
+	add(L"STATIC", L"", 0, 372, 214, 290, 20, IdDensityText);
+	add(L"STATIC", L"Thickness:", 0, 24, 248, 80, 20, -1);
+	trackbar(104, 244, 260, IdThickness, 6, s.at("thickness"));
+	add(L"STATIC", L"", 0, 372, 248, 290, 20, IdThicknessText);
+	add(L"STATIC", L"Height:", 0, 24, 282, 80, 20, -1);
+	trackbar(104, 278, 260, IdHeight, 7, s.at("height"));
+	add(L"STATIC", L"", 0, 372, 282, 290, 20, IdHeightText);
+	add(L"STATIC", L"Denser and thicker grass looks fuller, but makes bigger files and costs frame rate.", 0, 24, 310, 630, 18, -1);
 
-	HWND combo = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 10, 316, 330, 200, IdTest);
+	HWND combo = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 10, 344, 330, 200, IdTest);
 	for (const wchar_t* t : kTests)
 		SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
 	SendMessageW(combo, CB_SETCURSEL, std::clamp(s.at("test"), 0, static_cast<int>(kTests.size()) - 1), 0);
-	add(L"BUTTON", L"Build LOD", BS_DEFPUSHBUTTON | WS_TABSTOP, 350, 314, 150, 28, IdBuild);
-	add(L"BUTTON", L"Open output folder", WS_TABSTOP, 510, 314, 160, 28, IdOpen);
-	HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 10, 352, 660, 260, IdLog);
+	add(L"BUTTON", L"Build LOD", BS_DEFPUSHBUTTON | WS_TABSTOP, 350, 342, 150, 28, IdBuild);
+	add(L"BUTTON", L"Open output folder", WS_TABSTOP, 510, 342, 160, 28, IdOpen);
+	HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 10, 380, 660, 260, IdLog);
 	SendMessageW(log, EM_SETLIMITTEXT, 8 * 1024 * 1024, 0);
 	updateLabels();
 }
@@ -247,12 +258,12 @@ LRESULT CALLBACK proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_SIZE: {
 		const int w = LOWORD(lp), h = HIWORD(lp);
 		if (HWND log = g->c[IdLog])
-			MoveWindow(log, g->px(10), g->px(352), std::max(g->px(100), w - g->px(20)), std::max(g->px(60), h - g->px(362)), TRUE);
+			MoveWindow(log, g->px(10), g->px(380), std::max(g->px(100), w - g->px(20)), std::max(g->px(60), h - g->px(390)), TRUE);
 		return 0;
 	}
 	case WM_GETMINMAXINFO: {
 		auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
-		mm->ptMinTrackSize = {g->px(700), g->px(544)};
+		mm->ptMinTrackSize = {g->px(700), g->px(572)};
 		return 0;
 	}
 	case WM_HSCROLL:
@@ -329,7 +340,7 @@ int runGui(const ToolOptions& defaults, const std::filesystem::path& exeDir,
 	wc.lpszClassName = L"EasyLODF4Window";
 	wc.hIcon = LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
 	RegisterClassExW(&wc);
-	RECT r{0, 0, state.px(680), state.px(624)};
+	RECT r{0, 0, state.px(680), state.px(652)};
 	AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
 	HWND wnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"EasyLODF4 - Fallout 4 LOD generator", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
 		r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);

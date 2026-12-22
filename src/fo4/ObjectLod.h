@@ -30,6 +30,8 @@ struct ObjectLodStats {
 	size_t generatedPlacements = 0;           // placed statics drawn with a generated LOD model
 	size_t builtPlacements = 0;               // objects built in settlements drawn with one
 	size_t grassCarpet = 0;                   // carpet patches laid
+	size_t atlasTextures = 0, atlasPages = 0, atlasUnreadable = 0;  // the texture sheet
+	uint64_t atlasBytes = 0;
 	size_t grassCards = 0, grassKinds = 0;    // grass billboards placed, kinds of grass drawn
 	size_t grassDebrisKinds = 0;              // kinds left out as debris (GrassLodOptions::debris)
 	std::map<std::string, size_t> grassUnusable;  // grass model -> spots left out (missing, or nothing to draw)
@@ -86,10 +88,11 @@ struct ObjectLodOptions {
 	bool settlements = true;
 	std::array<float, 4> builtMinSize = {256, 256, 2048, 8192};
 	// LOD models made from the full models of large statics no mod gives one (lod/AutoLod). The
-	// Fallout 4 defaults are stricter than lodlite's Skyrim ones: its worldspace is densely built,
-	// and object LOD has no atlas here, so every generated shape is a draw call.
+	// Fallout 4 defaults are stricter than lodlite's Skyrim ones: its worldspace is densely built.
 	lod::AutoLodConfig autoLod = fo4AutoLodDefaults();
 	GrassLodOptions grass;
+	// The texture sheet: largest slot a texture gets (0: no sheet, every texture its own).
+	uint32_t atlasTile = 512;
 };
 
 // Tiles of the worldspace, by Data path (meshes\terrain\<world>\objects\<world>.L.x.y.bto).
