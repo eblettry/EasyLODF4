@@ -1,5 +1,6 @@
 #include "ObjectLod.h"
 
+#include "AutoLod.h"
 #include "esp/Format.h"
 #include "material/Material.h"
 #include "Nif.h"
@@ -66,12 +67,35 @@ std::string lower(std::string s)
 	return s;
 }
 
+// Statics that get a generated LOD model when they have none: lodlite's rule (statics, not
+// markers), less what a simplified copy draws badly or the game never shows at a distance:
+// foliage (cut-out leaves; tree LOD mods cover trees), water and its effects, roads and
+// sidewalks (the terrain LOD texture has them), clouds, fog, occluders, models made to have none.
+bool autoLodCandidate(const world::BaseObject& base)
+{
+	if (!lod::autoLodCandidate(base) || base.kind != world::BaseKind::Static)
+		return false;
+	std::string p = vfs::normalizePath(base.model);
+	if (p.starts_with("meshes\\"))
+		p.erase(0, 7);
+	for (const char* x : {"landscape\\trees\\", "landscape\\plants\\", "landscape\\grass\\", "landscape\\water\\", "landscape\\roads\\",
+			 "landscape\\sidewalks\\", "landscape\\gsdrainageflow\\", "effects\\", "water\\", "sky\\", "lod\\"})
+		if (p.starts_with(x))
+			return false;
+	const std::string e = lower(base.editorId);
+	for (const char* x : {"cloud", "occluder", "fog", "nolod", "glow"})
+		if (e.find(x) != std::string::npos || p.find(x) != std::string::npos)
+			return false;
+	return base.bounds != std::array<int16_t, 6>{};
+}
+
 // What a LOD shape draws with: the textures and alpha settings the game uses for it.
 struct Look {
 	std::string diffuse, normal, specular;
 	bool alphaTest = false, twoSided = false;
 	uint8_t threshold = 128;
 	float backlightPower = 0;  // leaves lit from behind (tree LOD materials)
+	bool blended = false, decal = false;  // only to leave such surfaces out of generated models
 	auto tie() const { return std::tie(diffuse, normal, specular, alphaTest, twoSided, threshold, backlightPower); }
 	bool operator<(const Look& o) const { return tie() < o.tie(); }
 };
@@ -84,12 +108,16 @@ struct Part {
 // Parsed LOD models, shared between threads.
 class Models {
 public:
-	Models(const vfs::AssetSource& assets, ObjectLodStats& stats, std::mutex& statsMutex) : assets_(assets), stats_(stats), statsMutex_(statsMutex) {}
+	Models(const vfs::AssetSource& assets, ObjectLodStats& stats, std::mutex& statsMutex, const lod::AutoLodConfig& autoLod)
+		: assets_(assets), stats_(stats), statsMutex_(statsMutex), autoLod_(autoLod) {}
 
 	// nullptr: missing or unreadable.
 	const std::vector<Part>* get(const std::string& lodPath)
 	{
-		const std::string key = vfs::normalizePath("meshes\\" + lodPath);
+		// MNAM paths are relative to meshes\; generated ones (lod::autoLodPath) start with it.
+		std::string key = vfs::normalizePath(lodPath);
+		if (!key.starts_with("meshes\\lodlite\\auto\\"))
+			key = vfs::normalizePath("meshes\\" + lodPath);
 		{
 			std::lock_guard lock(mutex_);
 			if (auto it = cache_.find(key); it != cache_.end())
@@ -106,12 +134,29 @@ public:
 private:
 	std::optional<std::vector<Part>> load(const std::string& path)
 	{
-		auto bytes = assets_.read(path);
+		const auto generated = lod::parseAutoLodPath(path);
+		auto bytes = assets_.read(generated ? generated->second : path);
 		if (!bytes)
 			return std::nullopt;
 		auto meshes = nif::readMeshes(*bytes);
 		if (!meshes)
 			return std::nullopt;
+		if (generated) {
+			// A LOD model made from the full model: only its opaque surfaces (the material file
+			// decides: no blending, cut-outs, decals), simplified to the level's error and budget.
+			std::erase_if(*meshes, [&](const nif::Mesh& m) {
+				if (m.material.shader != nif::Material::Shader::Lighting)
+					return true;
+				const Look l = look(m.material);
+				return l.diffuse.empty() || l.alphaTest || l.blended || l.decal;
+			});
+			*meshes = lod::simplifyModel(*meshes, generated->first, autoLod_);
+			std::lock_guard lock(statsMutex_);
+			if (meshes->empty())
+				++stats_.generatedEmpty;
+			else
+				++stats_.generatedModels;
+		}
 		std::vector<Part> parts;
 		for (auto& m : *meshes) {
 			if (m.material.shader != nif::Material::Shader::Lighting || m.positions.empty() || m.normals.size() != m.positions.size() ||
@@ -143,6 +188,8 @@ private:
 		l.alphaTest = m.hasAlpha && (m.alphaFlags & 0x200);
 		l.threshold = m.alphaThreshold;
 		l.twoSided = m.flags2 & 0x10;
+		l.blended = m.hasAlpha && (m.alphaFlags & 1) && !l.alphaTest;
+		l.decal = m.flags1 & (0x04000000 | 0x08000000);  // SLSF1 decal, dynamic decal
 		if (m.materialFile.empty())
 			return l;
 		// The game draws what the material file says.
@@ -177,12 +224,15 @@ private:
 		l.threshold = mat->alphaTestRef;
 		l.twoSided = mat->twoSided;
 		l.backlightPower = mat->backLightPower;
+		l.blended = mat->alphaBlend;
+		l.decal = mat->decal;
 		return l;
 	}
 
 	const vfs::AssetSource& assets_;
 	ObjectLodStats& stats_;
 	std::mutex& statsMutex_;
+	const lod::AutoLodConfig& autoLod_;
 	std::mutex mutex_;
 	std::unordered_map<std::string, std::unique_ptr<std::vector<Part>>> cache_;
 	std::unordered_map<std::string, material::Material> materials_;
@@ -194,6 +244,7 @@ struct Instance {
 	Mat3 rot;
 	float scale;
 	const world::BaseObject* base;
+	const std::array<std::string, 4>* lod;  // the base's LOD models, or generated ones (empty: none at that level)
 };
 
 struct Placed {
@@ -228,6 +279,39 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	std::sort(refs.begin(), refs.end(), [](auto& a, auto& b) { return a.first < b.first; });
 	// References to statics with LOD models, and the LOD-bearing parts of static collections
 	// (expanded the way the game's generator does: each part placed by the reference's transform).
+	// Generated LOD models for large statics no mod gives one: per base, the levels its placement is
+	// big enough for (the editor's bounds x scale), named so Models builds them from the full model.
+	const lod::AutoLodConfig& autoLod = options.autoLod;
+	std::map<std::pair<const world::BaseObject*, unsigned>, std::array<std::string, 4>> generatedSets;
+	auto lodModels = [&](const world::BaseObject& base, float scale, uint32_t refFlags) -> const std::array<std::string, 4>* {
+		if (base.hasLodModel())
+			return &base.lod;
+		if (!autoLod.enabled || !autoLodCandidate(base))
+			return nullptr;
+		// Persistent + IsFullLOD: the game draws the full model at any distance already.
+		if ((refFlags & (esp::RecFlag::Persistent | esp::RecFlag::IsFullLod)) == (esp::RecFlag::Persistent | esp::RecFlag::IsFullLod))
+			return nullptr;
+		const float dx = static_cast<float>(base.bounds[3] - base.bounds[0]), dy = static_cast<float>(base.bounds[4] - base.bounds[1]),
+					dz = static_cast<float>(base.bounds[5] - base.bounds[2]);
+		const float size = std::sqrt(dx * dx + dy * dy + dz * dz) * scale;
+		unsigned mask = 0;
+		for (int l = 0; l < 4; ++l)
+			if (size >= autoLod.minSize[l] && tree.hasLevel(4 << l))
+				mask |= 1u << l;
+		if (!mask)
+			return nullptr;
+		auto [it, added] = generatedSets.try_emplace({&base, mask});
+		if (added) {
+			std::string full = vfs::normalizePath(base.model);
+			if (!full.starts_with("meshes\\"))
+				full = "meshes\\" + full;
+			for (int l = 0; l < 4; ++l)
+				if (mask & (1u << l))
+					it->second[l] = lod::autoLodPath(full, l);  // under meshes\lodlite\auto\..., kept with its meshes\ prefix below
+		}
+		++stats.generatedPlacements;
+		return &it->second;
+	};
 	std::vector<Instance> instances;
 	for (auto& [id, ref] : refs) {
 		// What the game's own LOD and xLODGen show: every reference not deleted or disabled by its
@@ -237,8 +321,8 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			continue;
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {
-			if (bit->second.hasLodModel())
-				instances.push_back({ref->pos, rot, ref->scale, &bit->second});
+			if (const auto* lod = lodModels(bit->second, ref->scale, ref->flags))
+				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod});
 			continue;
 		}
 		auto cit = model.collections.find(ref->base);
@@ -246,12 +330,15 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			continue;
 		for (const auto& part : cit->second.parts) {
 			auto pit = model.bases.find(part.base);
-			if (pit == model.bases.end() || !pit->second.hasLodModel())
+			if (pit == model.bases.end())
 				continue;
 			for (const auto& pl : part.placements) {
+				const auto* lod = lodModels(pit->second, ref->scale * pl.scale, ref->flags);
+				if (!lod)
+					continue;
 				const auto off = apply(rot, pl.pos);
 				instances.push_back({{ref->pos[0] + ref->scale * off[0], ref->pos[1] + ref->scale * off[1], ref->pos[2] + ref->scale * off[2]},
-					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second});
+					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod});
 			}
 		}
 	}
@@ -264,7 +351,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		for (int level : kLevels) {
 			if (!tree.hasLevel(level))
 				continue;
-			const std::string& lodModel = in.base->lod[levelIndex(level)];
+			const std::string& lodModel = (*in.lod)[levelIndex(level)];
 			if (lodModel.empty())
 				continue;
 			const auto chunk = tree.chunkOf(cell, level);
@@ -276,7 +363,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	}
 
 	std::mutex statsMutex, outMutex;
-	Models models(assets, stats, statsMutex);
+	Models models(assets, stats, statsMutex, autoLod);
 	std::vector<std::pair<TileKey, std::vector<Placed>*>> work;
 	for (auto& [k, v] : tiles)
 		work.push_back({k, &v});
@@ -289,6 +376,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		std::map<Look, std::vector<nif::LodShape>> byLook;
 		for (const Placed& p : *work[w].second) {
 			const auto* parts = models.get(*p.model);
+			const bool generated = p.model->starts_with("meshes\\lodlite\\auto\\");
 			if (!parts) {
 				std::lock_guard lock(statsMutex);
 				++stats.missingModels[*p.model];
@@ -299,11 +387,14 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			const auto& pos = p.instance->pos;
 			for (const Part& part : *parts) {
 				const auto& m = part.mesh;
-				auto& list = byLook[part.look];
+				Look look = part.look;
+				if (generated && !options.generatedDiffuseOverride.empty())
+					look.diffuse = options.generatedDiffuseOverride;
+				auto& list = byLook[look];
 				if (list.empty() || !nif::shapeHasRoom(list.back(), m.positions.size(), m.triangles.size())) {
 					nif::LodShape s;
 					s.name = part.look.alphaTest ? "obj-at" : "obj";
-					s.diffuse = options.diffuseOverride.empty() ? part.look.diffuse : options.diffuseOverride;
+					s.diffuse = options.diffuseOverride.empty() ? look.diffuse : options.diffuseOverride;
 					s.normal = part.look.normal;
 					s.specular = part.look.specular;
 					s.alphaTest = part.look.alphaTest;

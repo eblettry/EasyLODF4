@@ -41,7 +41,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.2.2-fo4-objects";
+constexpr const char* kVersion = "0.3.0-fo4-generated";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -75,7 +75,7 @@ struct Options {
 	fs::path game, plugins, iniDir, out, zip, extractList;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
-	bool noZip = false, pause = false, canary = false, noTerrain = false, noObjects = false;
+	bool noZip = false, pause = false, canary = false, canaryGenerated = false, noTerrain = false, noObjects = false, noGenerated = false;
 };
 
 void usage()
@@ -94,6 +94,8 @@ void usage()
 		"                      \\* for a whole folder) into a zip, with the materials and textures the\n"
 		"                      meshes and materials use (default zip: \"lodlite FO4 Extract.zip\")\n"
 		"  --no-terrain        leave out terrain LOD;  --no-objects  leave out object LOD\n"
+		"  --no-generated      no generated LOD models for large objects that have none\n"
+		"  --canary-generated  normal build, but generated LOD models are drawn pink\n"
 		"  --canary            test build: every generated tile is drawn bright pink, to check in game\n"
 		"                      that the game uses this output (default output: \"lodlite FO4 Canary\")\n\n"
 		"Install the .zip as a mod in Vortex (drag it onto the Mods page), or copy the output\n"
@@ -434,8 +436,11 @@ int run(const Options& opt, FILE* log)
 			fo4::ObjectLodStats st;
 			fo4::ObjectLodOptions oo;
 			oo.threads = opt.threads;
+			oo.autoLod.enabled = !opt.noGenerated;
 			if (opt.canary)
 				oo.diffuseOverride = kCanaryTexture;
+			if (opt.canaryGenerated)
+				oo.generatedDiffuseOverride = kCanaryTexture;
 			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
 			if (st.tiles) {
 				say(std::format("{}: objects: {} placed statics, {} tiles, {} shapes, {} triangles ({:.1f} s)", w.editorId, st.refs, st.tiles, st.shapes,
@@ -453,6 +458,9 @@ int run(const Options& opt, FILE* log)
 					std::fprintf(log, "    missing texture %s (%zu LOD model parts)\n", t.c_str(), n);
 				for (auto& [m, n] : st.missingMaterials)
 					std::fprintf(log, "    missing material %s (%zu shapes use their own textures instead)\n", m.c_str(), n);
+				if (st.generatedPlacements)
+					say(std::format("  {} large objects without a LOD model drawn with generated ones ({} models made, {} full models with nothing solid to keep)",
+						st.generatedPlacements, st.generatedModels, st.generatedEmpty));
 				objectTiles += st.tiles;
 				emit(objects);
 			}
@@ -460,10 +468,11 @@ int run(const Options& opt, FILE* log)
 	}
 	if (!built && !objectTiles)
 		throw std::runtime_error("no LOD tiles written (no worldspace with LOD settings and anything to draw)");
-	if (opt.canary) {
+	if (opt.canary || opt.canaryGenerated) {
 		files[kCanaryTexture] = pinkDds();
 		emit(files);
-		say("CANARY build: everything distant from this output is drawn pink. Remove it after the test.");
+		say(opt.canary ? "CANARY build: everything distant from this output is drawn pink. Remove it after the test."
+					   : "CANARY build: the generated LOD models are drawn pink, the rest as normal. Remove it after the test.");
 	}
 
 	const std::string readme = std::format(
@@ -471,7 +480,8 @@ int run(const Options& opt, FILE* log)
 		"Terrain tiles use the installed terrain LOD textures; object tiles use each LOD model's own textures.\n"
 		"Install as a mod with priority over other LOD mods (it replaces their terrain and object LOD\n"
 		"tiles). Regenerate after changing mods that edit landscape or place objects with LOD.\n",
-		opt.canary ? "CANARY TEST BUILD: everything is drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
+		opt.canary ? "CANARY TEST BUILD: everything is drawn pink. Uninstall after the test.\n\n"
+		: opt.canaryGenerated ? "CANARY TEST BUILD: generated LOD models are drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
 	{
 		auto f = createFile(opt.out / kMarker);
 		f << readme;
@@ -533,6 +543,10 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.noTerrain = true;
 		else if (a == "--no-objects")
 			opt.noObjects = true;
+		else if (a == "--no-generated")
+			opt.noGenerated = true;
+		else if (a == "--canary-generated")
+			opt.canaryGenerated = true;
 		else if (a == "--canary")
 			opt.canary = true;
 		else if (a == "--world")
@@ -548,7 +562,7 @@ int main([[maybe_unused]] int argc, char** argv)
 		}
 	}
 	if (opt.out.empty())
-		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : "lodlite FO4 Output");
+		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : "lodlite FO4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 

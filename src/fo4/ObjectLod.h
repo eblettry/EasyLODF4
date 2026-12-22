@@ -6,6 +6,7 @@
 // ones, one segment per cell at level 4. This first version keeps each model's own textures (taken
 // from its material file, as the game does) instead of packing them into an atlas: the game draws
 // such tiles too, at the cost of more draw calls.
+#include "AutoLod.h"
 #include "LodSettings.h"
 #include "vfs/AssetSource.h"
 #include "world/Model.h"
@@ -24,16 +25,38 @@ struct ObjectLodStats {
 	size_t shapes = 0, triangles = 0;
 	std::map<std::string, size_t> missingModels;     // LOD model path -> placements that name it
 	std::map<std::string, size_t> missingMaterials;  // material file -> shapes using it
+	size_t generatedPlacements = 0;           // placed statics drawn with a generated LOD model
+	size_t generatedModels = 0, generatedEmpty = 0;  // generated models built; full models with nothing left to draw
 	std::map<std::string, size_t> missingTextures;   // diffuse texture no mod or archive has -> LOD model shapes left out for it
 };
 
+// Generated LOD model settings for Fallout 4: bigger objects only (bounds diagonal x scale: about
+// 15 m at level 4 up to 120 m at 32) and smaller triangle budgets than Skyrim's.
+inline lod::AutoLodConfig fo4AutoLodDefaults()
+{
+	lod::AutoLodConfig c;
+	c.minSize = {1024, 2048, 4096, 8192};
+	c.maxError = {16, 40, 112, 224};
+	c.budgets = {{
+		{1000, {400, 200, 120, 80}},
+		{3000, {800, 400, 200, 120}},
+		{8000, {1600, 800, 400, 200}},
+	}};
+	return c;
+}
+
 struct ObjectLodOptions {
 	std::string diffuseOverride;  // non-empty: every shape draws this texture (canary test builds)
+	std::string generatedDiffuseOverride;  // non-empty: shapes of generated LOD models draw this texture
 	unsigned threads = 0;
 	// true: every reference not deleted or disabled by its own flag, enable parents not followed,
 	// as the game's own LOD and xLODGen do (the Prydwen and other quest-enabled structures are
 	// drawn). false: only references present whatever quests do (lodlite's Skyrim rule).
 	bool includeSwitchable = true;
+	// LOD models made from the full models of large statics no mod gives one (lod/AutoLod). The
+	// Fallout 4 defaults are stricter than lodlite's Skyrim ones: its worldspace is densely built,
+	// and object LOD has no atlas here, so every generated shape is a draw call.
+	lod::AutoLodConfig autoLod = fo4AutoLodDefaults();
 };
 
 // Tiles of the worldspace, by Data path (meshes\terrain\<world>\objects\<world>.L.x.y.bto).
