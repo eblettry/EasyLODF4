@@ -143,11 +143,27 @@ struct MaterialObject {
 	bool snowFlag = false;    // DATA +0x30 bit 0 (SSE 52-byte DATA): Snow directional material
 };
 
+// GRAS: one kind of grass the engine scatters over landscape textures that list it (LTEX GNAM).
+struct Grass {
+	std::string editorId;
+	std::string model;               // MODL, relative to the meshes folder
+	uint8_t density = 0;             // DATA: 0..100
+	uint8_t minSlope = 0, maxSlope = 90;  // degrees
+	uint16_t unitsFromWater = 0;
+	uint32_t waterType = 0;          // how unitsFromWater applies: 0 above at least, 1 above at most,
+	                                 // 2 below at least, 3 below at most, 4 either at least, 5 either at most,
+	                                 // 6 either at most above, 7 ignored
+	float positionRange = 0, heightRange = 0, colorRange = 0;
+	uint8_t flags = 0;               // 1 vertex lighting, 2 uniform scaling, 4 fit to slope
+};
+
 struct WorldModel {
 	std::unordered_map<uint32_t, BaseObject> bases;
 	std::unordered_map<uint32_t, MaterialObject> materials;
 	std::unordered_map<uint32_t, TextureSet> textureSets;
 	std::unordered_map<uint32_t, uint32_t> landTextures;  // LTEX -> its TXST (TNAM; 0: none)
+	std::unordered_map<uint32_t, std::vector<uint32_t>> landGrass;  // LTEX -> the GRAS it grows (GNAM)
+	std::unordered_map<uint32_t, Grass> grasses;
 	std::unordered_map<uint32_t, Location> locations;
 	std::unordered_map<uint32_t, StaticCollection> collections;
 	std::unordered_map<uint32_t, Worldspace> worlds;

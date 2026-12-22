@@ -1,6 +1,7 @@
 #include "ObjectLod.h"
 
 #include "AutoLod.h"
+#include "GrassAtlas.h"
 #include "esp/Format.h"
 #include "material/Material.h"
 #include "Nif.h"
@@ -260,6 +261,143 @@ struct Placed {
 	uint8_t segment;
 };
 
+// One grass billboard: where it stands, which way it faces, and which kind of grass it shows.
+struct GrassSpot {
+	std::array<float, 3> pos;  // on the ground
+	float yaw, scale;
+	std::array<float, 2> drop;  // per card (along yaw, across it): how far below pos its lower end's ground lies
+	uint32_t grass;  // GRAS
+	std::array<int, 2> cell;
+};
+
+uint32_t hash3(int x, int y, uint32_t salt)
+{
+	uint32_t h = static_cast<uint32_t>(x) * 73856093u ^ static_cast<uint32_t>(y) * 19349663u ^ salt * 83492791u;
+	h ^= h >> 16;
+	h *= 0x7FEB352Du;
+	h ^= h >> 15;
+	h *= 0x846CA68Bu;
+	h ^= h >> 16;
+	return h;
+}
+float unit(uint32_t h) { return (h >> 8) * (1.0f / 16777216.0f); }
+
+// Whether the GRAS water rule lets it grow at this ground height (water: the cell's surface).
+bool waterAllows(const world::Grass& g, float ground, std::optional<float> water)
+{
+	const float units = g.unitsFromWater;
+	if (!water)
+		return g.waterType == 0 || g.waterType == 2 || g.waterType == 4 || g.waterType == 7 || units == 0;
+	const float above = ground - *water;
+	switch (g.waterType) {
+	case 0: return above >= units;                      // above, at least
+	case 1: return above >= 0 && above <= units;        // above, at most
+	case 2: return -above >= units;                     // below, at least
+	case 3: return above <= 0 && -above <= units;       // below, at most
+	case 4: return std::abs(above) >= units;            // either, at least
+	case 5: return std::abs(above) <= units;            // either, at most
+	case 6: return above <= units;                      // at most above
+	default: return above >= 0;                         // ignored: not under water
+	}
+}
+
+// Where the game would grow grass, thinned to one card per spacing x spacing square: the visible
+// share of each landscape texture under a spot (layer opacity, top layer first), the kinds of
+// grass those textures list that the spot's slope and water allow, one of them picked by weight.
+std::vector<GrassSpot> placeGrass(const world::WorldModel& model, const world::Terrain& terrain, const world::TerrainLayers& layers,
+	const lod::LodSettings& tree, const GrassLodOptions& o)
+{
+	std::vector<GrassSpot> spots;
+	if (!tree.hasLevel(4) || model.grasses.empty())
+		return spots;
+	const float S = o.spacing;
+	const int perCell = std::max(1, static_cast<int>(std::lround(kCell / S)));
+	struct Candidate {
+		uint32_t grass;
+		float weight;
+	};
+	std::vector<Candidate> cands;
+	std::vector<std::pair<uint32_t, float>> weights;
+	for (const auto& [key, cl] : layers.cells()) {
+		const std::array<int, 2> cell{static_cast<int>(static_cast<int32_t>(key >> 32)), static_cast<int>(static_cast<int32_t>(key & 0xFFFFFFFFu))};
+		if (!tree.covers(cell))
+			continue;
+		for (int j = 0; j < perCell; ++j)
+			for (int i = 0; i < perCell; ++i) {
+				const int gx = cell[0] * perCell + i, gy = cell[1] * perCell + j;
+				const uint32_t h0 = hash3(gx, gy, 1);
+				const float lx = (i + 0.15f + 0.7f * unit(h0)) * S, ly = (j + 0.15f + 0.7f * unit(hash3(gx, gy, 2))) * S;
+				const float wx = cell[0] * kCell + lx, wy = cell[1] * kCell + ly;
+				const auto ground = terrain.height(wx, wy);
+				if (!ground)
+					continue;
+				// texture shares at the spot (bilinear in the quadrant's 17 x 17 opacity grid)
+				const int q = (lx >= kCell / 2) + 2 * (ly >= kCell / 2);
+				const auto& quad = cl.quadrants[q];
+				const float qx = std::fmod(lx, kCell / 2) / 128.0f, qy = std::fmod(ly, kCell / 2) / 128.0f;
+				const int x0 = std::min(15, static_cast<int>(qx)), y0 = std::min(15, static_cast<int>(qy));
+				const float fx = qx - x0, fy = qy - y0;
+				weights.clear();
+				float rest = 1;
+				for (auto it = quad.alpha.rbegin(); it != quad.alpha.rend() && rest > 0.001f; ++it) {
+					auto op = [&](int x, int y) { return it->opacity[static_cast<size_t>(y) * 17 + x] / 255.0f; };
+					const float a = (op(x0, y0) * (1 - fx) + op(x0 + 1, y0) * fx) * (1 - fy) + (op(x0, y0 + 1) * (1 - fx) + op(x0 + 1, y0 + 1) * fx) * fy;
+					if (a > 0)
+						weights.push_back({it->texture, a * rest});
+					rest *= 1 - a;
+				}
+				if (rest > 0.001f)
+					weights.push_back({quad.base, rest});
+				// slope from the heights around, water from the cell
+				const float hx = terrain.height(wx + 64, wy).value_or(*ground) - terrain.height(wx - 64, wy).value_or(*ground);
+				const float hy = terrain.height(wx, wy + 64).value_or(*ground) - terrain.height(wx, wy - 64).value_or(*ground);
+				const float slope = std::atan(std::sqrt(hx * hx + hy * hy) / 128.0f) * 57.29578f;
+				const auto water = terrain.water(wx, wy);
+				cands.clear();
+				float grassy = 0, total = 0;
+				for (const auto& [tex, w] : weights) {
+					auto lg = model.landGrass.find(tex);
+					if (lg == model.landGrass.end())
+						continue;
+					bool any = false;
+					for (uint32_t gid : lg->second) {
+						auto g = model.grasses.find(gid);
+						if (g == model.grasses.end() || g->second.model.empty() || slope < g->second.minSlope || slope > g->second.maxSlope ||
+							!waterAllows(g->second, *ground, water))
+							continue;
+						const float cw = w * std::max<float>(g->second.density, 1);
+						cands.push_back({gid, cw});
+						total += cw;
+						any = true;
+					}
+					grassy += any ? w : 0;
+				}
+				if (cands.empty() || grassy < o.minWeight || unit(hash3(gx, gy, 3)) >= grassy)
+					continue;
+				float pick = unit(hash3(gx, gy, 4)) * total;
+				uint32_t chosen = cands.back().grass;
+				for (const auto& c : cands)
+					if ((pick -= c.weight) < 0) {
+						chosen = c.grass;
+						break;
+					}
+				// sparse grass gets fewer cards
+				if (unit(hash3(gx, gy, 5)) >= std::clamp(model.grasses.at(chosen).density / 20.0f, 0.3f, 1.0f))
+					continue;
+				const float yaw = unit(hash3(gx, gy, 6)) * 3.14159265f;
+				// each card on the lowest ground under its ends, so neither end floats on a slope
+				std::array<float, 2> drop{};
+				for (int c = 0; c < 2; ++c) {
+					const float a = yaw + c * 1.5707963f;
+					for (float side : {-0.5f, 0.5f})
+						drop[c] = std::max(drop[c], *ground - terrain.height(wx + std::cos(a) * S * side, wy + std::sin(a) * S * side).value_or(*ground));
+				}
+				spots.push_back({{wx, wy, *ground - 6}, yaw, 0.85f + 0.3f * unit(hash3(gx, gy, 7)), drop, chosen, cell});
+			}
+	}
+	return spots;
+}
+
 struct TileKey {
 	int level, x, y;
 	auto operator<=>(const TileKey&) const = default;
@@ -379,6 +517,80 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 
 	std::mutex statsMutex, outMutex;
 	Models models(assets, stats, statsMutex, autoLod);
+
+	// Grass billboards, in the level-4 tiles: one card image per kind of grass, rendered from its
+	// model and texture, packed into the worldspace's grass atlas.
+	struct GrassKind {
+		std::array<float, 4> uv;
+		float width, height;
+	};
+	std::unordered_map<uint32_t, GrassKind> grassKinds;
+	std::vector<GrassSpot> grassSpots;
+	std::map<TileKey, std::vector<const GrassSpot*>> grassTiles;
+	const std::string grassFolder = "textures\\terrain\\" + lower(worldEditorId) + "\\objects\\";
+	if (options.grass.enabled && options.grass.terrain && options.grass.layers) {
+		grassSpots = placeGrass(model, *options.grass.terrain, *options.grass.layers, tree, options.grass);
+		std::vector<uint32_t> used;
+		for (const auto& s : grassSpots)
+			used.push_back(s.grass);
+		std::sort(used.begin(), used.end());
+		used.erase(std::unique(used.begin(), used.end()), used.end());
+		std::vector<std::optional<GrassCard>> cards(used.size());
+		parallelFor(used.size(), options.threads, [&](size_t k) {
+			const world::Grass& g = model.grasses.at(used[k]);
+			const auto* parts = models.get(g.model);
+			if (!parts || parts->empty())
+				return;
+			std::vector<Image> textures;
+			textures.reserve(parts->size());
+			std::unordered_map<std::string, size_t> byPath;
+			std::vector<TuftShape> tuft;
+			for (const Part& p : *parts) {
+				auto [it, added] = byPath.try_emplace(p.look.diffuse, textures.size());
+				if (added) {
+					auto bytes = assets.read(p.look.diffuse);
+					auto img = bytes ? decodeDds(*bytes, 512) : std::nullopt;
+					if (!img) {
+						byPath.erase(it);
+						continue;
+					}
+					textures.push_back(std::move(*img));
+				}
+				tuft.push_back({&p.mesh, &textures[it->second], p.look.alphaTest, p.look.threshold});
+			}
+			if (!tuft.empty())
+				cards[k] = renderGrassCard(tuft, g.heightRange, g.density, used[k]);
+		});
+		std::vector<const Image*> images;
+		std::vector<uint32_t> drawn;
+		for (size_t k = 0; k < used.size(); ++k)
+			if (cards[k]) {
+				images.push_back(&cards[k]->image);
+				drawn.push_back(used[k]);
+			}
+		if (!images.empty()) {
+			const GrassAtlas atlas = packGrassAtlas(images);
+			for (size_t k = 0, d = 0; k < used.size(); ++k)
+				if (cards[k]) {
+					grassKinds[used[k]] = {atlas.uv[d], cards[k]->width, cards[k]->height};
+					++d;
+				}
+			out[grassFolder + "lodlite_grass.dds"] = writeDdsBc3(atlas.image, 128);
+			out[grassFolder + "lodlite_grass_n.dds"] = flatNormalDds();
+		}
+		stats.grassKinds = grassKinds.size();
+		for (const auto& s : grassSpots) {
+			if (!grassKinds.contains(s.grass)) {
+				++stats.grassUnusable[model.grasses.at(s.grass).model];
+				continue;
+			}
+			const auto chunk = tree.chunkOf(s.cell, 4);
+			const TileKey key{4, chunk[0], chunk[1]};
+			grassTiles[key].push_back(&s);
+			tiles.try_emplace(key);
+			++stats.grassCards;
+		}
+	}
 	std::vector<std::pair<TileKey, std::vector<Placed>*>> work;
 	for (auto& [k, v] : tiles)
 		work.push_back({k, &v});
@@ -446,6 +658,57 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 						triangles += s.triangles.size();
 						shapes.push_back(std::move(s));
 					}
+		// grass last: two crossed two-sided cards a spot, lit as the ground (normals up)
+		if (auto g = grassTiles.find(key); g != grassTiles.end()) {
+			std::vector<nif::LodShape> grass;
+			for (const GrassSpot* spot : g->second) {
+				if (grass.empty() || !nif::shapeHasRoom(grass.back(), 8, 4)) {
+					nif::LodShape s;
+					s.name = "obj-at";
+					s.diffuse = !options.diffuseOverride.empty() ? options.diffuseOverride
+						: !options.grass.diffuseOverride.empty() ? options.grass.diffuseOverride
+																 : grassFolder + "lodlite_grass.dds";
+					s.normal = grassFolder + "lodlite_grass_n.dds";
+					s.alphaTest = true;
+					s.alphaThreshold = 128;
+					s.flags1 = kFlags1;
+					s.flags2 = kFlags2 | kTwoSided;
+					s.clampMode = 0;  // an atlas
+					grass.push_back(std::move(s));
+				}
+				nif::LodShape& s = grass.back();
+				const GrassKind& kind = grassKinds.at(spot->grass);
+				const float halfW = kind.width * 0.5f * spot->scale, h = kind.height * spot->scale;
+				const uint8_t segment = static_cast<uint8_t>(std::clamp(spot->cell[0] - key.x, 0, 3) * 4 + std::clamp(spot->cell[1] - key.y, 0, 3));
+				for (int c = 0; c < 2; ++c) {
+					// a card whose lower end would be buried more than half its height is too steep to stand
+					if (spot->drop[c] > h * 0.5f)
+						continue;
+					const float a = spot->yaw + c * 1.5707963f;
+					const float dx = std::cos(a) * halfW, dy = std::sin(a) * halfW;
+					const std::array<float, 3> p{spot->pos[0], spot->pos[1], spot->pos[2] - spot->drop[c]};
+					const uint32_t b = static_cast<uint32_t>(s.positions.size());
+					s.positions.push_back({p[0] - dx, p[1] - dy, p[2]});
+					s.positions.push_back({p[0] + dx, p[1] + dy, p[2]});
+					s.positions.push_back({p[0] + dx, p[1] + dy, p[2] + h});
+					s.positions.push_back({p[0] - dx, p[1] - dy, p[2] + h});
+					s.uvs.push_back({kind.uv[0], kind.uv[3]});
+					s.uvs.push_back({kind.uv[2], kind.uv[3]});
+					s.uvs.push_back({kind.uv[2], kind.uv[1]});
+					s.uvs.push_back({kind.uv[0], kind.uv[1]});
+					for (int v = 0; v < 4; ++v)
+						s.normals.push_back({0, 0, 1});
+					s.triangles.push_back({b, b + 1, b + 2});
+					s.triangles.push_back({b, b + 2, b + 3});
+					s.segments.push_back(segment);
+					s.segments.push_back(segment);
+				}
+			}
+			for (auto& s : grass) {
+				triangles += s.triangles.size();
+				shapes.push_back(std::move(s));
+			}
+		}
 		if (shapes.empty())
 			return;
 		auto bytes = nif::writeObjectLod(shapes, corner, static_cast<float>(key.level), key.level == 4 ? 16 : 1, true);

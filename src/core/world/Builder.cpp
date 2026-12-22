@@ -123,6 +123,8 @@ namespace {
 		std::vector<std::pair<uint32_t, MaterialObject>> materials;
 		std::vector<std::pair<uint32_t, TextureSet>> textureSets;
 		std::vector<std::pair<uint32_t, uint32_t>> landTextures;
+		std::vector<std::pair<uint32_t, std::vector<uint32_t>>> landGrass;
+		std::vector<std::pair<uint32_t, Grass>> grasses;
 		std::vector<std::pair<uint32_t, Location>> locations;
 		std::vector<std::pair<uint32_t, StaticCollection>> collections;
 		std::vector<World> worlds;
@@ -252,7 +254,7 @@ namespace {
 				++out.unresolved;
 			return g;
 		};
-		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("LCTN") || label == sig("QUST") || label == sig("SCOL") || kindOf(label).has_value(); };
+		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("GRAS") || label == sig("LCTN") || label == sig("QUST") || label == sig("SCOL") || kindOf(label).has_value(); };
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
 			if (auto kind = kindOf(r.type); kind && ctx.topLabel == r.type) {
@@ -329,11 +331,39 @@ namespace {
 				if (!id)
 					return;
 				uint32_t set = 0;
+				std::vector<uint32_t> grass;
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
 					if (t == sig("TNAM") && f.size() >= 4)
 						set = lo.globalize(idx, rd<uint32_t>(f, 0));
+					else if (t == sig("GNAM") && f.size() >= 4)
+						if (const uint32_t g = lo.globalize(idx, rd<uint32_t>(f, 0)))
+							grass.push_back(g);
 				});
 				out.landTextures.emplace_back(id, set);
+				out.landGrass.emplace_back(id, std::move(grass));
+			} else if (r.type == sig("GRAS") && ctx.topLabel == r.type) {
+				const uint32_t id = global(r.formId);
+				if (!id)
+					return;
+				Grass g;
+				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+					if (t == sig("EDID"))
+						g.editorId = zstr(f);
+					else if (t == sig("MODL"))
+						g.model = zstr(f);
+					else if (t == sig("DATA") && f.size() >= 29) {
+						g.density = f[0];
+						g.minSlope = f[1];
+						g.maxSlope = f[2];
+						g.unitsFromWater = rd<uint16_t>(f, 4);
+						g.waterType = rd<uint32_t>(f, 8);
+						g.positionRange = rd<float>(f, 12);
+						g.heightRange = rd<float>(f, 16);
+						g.colorRange = rd<float>(f, 20);
+						g.flags = f[28];
+					}
+				});
+				out.grasses.emplace_back(id, std::move(g));
 			} else if (r.type == sig("LCTN") && ctx.topLabel == r.type) {
 				const uint32_t id = global(r.formId);
 				if (!id)
@@ -561,6 +591,10 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			m.textureSets[id] = std::move(ts);
 		for (auto& [id, set] : d.landTextures)
 			m.landTextures[id] = set;
+		for (auto& [id, grass] : d.landGrass)
+			m.landGrass[id] = std::move(grass);
+		for (auto& [id, g] : d.grasses)
+			m.grasses[id] = std::move(g);
 		for (auto& [id, loc] : d.locations)
 			m.locations[id] = std::move(loc);
 		for (auto& [id, c] : d.collections)

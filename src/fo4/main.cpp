@@ -43,7 +43,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.5.0-fo4-settlements";
+constexpr const char* kVersion = "0.6.0-fo4-grass";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -75,10 +75,10 @@ std::vector<uint8_t> pinkDds()
 
 struct Options {
 	fs::path game, plugins, iniDir, out, zip, extractList, save;
-	bool noSave = false, noSettlements = false;
+	bool noSave = false, noSettlements = false, noGrass = false;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
-	bool noZip = false, pause = false, canary = false, canaryGenerated = false, canaryBuilt = false, noTerrain = false, noObjects = false, noGenerated = false;
+	bool noZip = false, pause = false, canary = false, canaryGenerated = false, canaryBuilt = false, canaryGrass = false, noTerrain = false, noObjects = false, noGenerated = false;
 };
 
 void usage()
@@ -92,6 +92,7 @@ void usage()
 		"  --save <file.fos>   build for the quest state of this save (default: the newest one in Saves)\n"
 		"  --no-save           read no save: quest-switched objects as the plugins say\n"
 		"  --no-settlements    leave out what you built in settlements (read from the save)\n"
+		"  --no-grass          no grass billboards\n"
 		"  --out <dir>         output folder (default: \"lodlite FO4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
@@ -103,6 +104,7 @@ void usage()
 		"  --no-generated      no generated LOD models for large objects that have none\n"
 		"  --canary-generated  normal build, but generated LOD models are drawn pink\n"
 		"  --canary-settlements normal build, but what you built in settlements is drawn pink\n"
+		"  --canary-grass      normal build, but the grass billboards are drawn pink\n"
 		"  --canary            test build: every generated tile is drawn bright pink, to check in game\n"
 		"                      that the game uses this output (default output: \"lodlite FO4 Canary\")\n\n"
 		"Install the .zip as a mod in Vortex (drag it onto the Mods page), or copy the output\n"
@@ -473,8 +475,12 @@ int run(const Options& opt, FILE* log)
 		}
 		std::fprintf(log, "%s: LOD settings from %s: south-west cell %d,%d, stride %d, levels %d-%d\n", w.editorId.c_str(),
 			data.origin(lod::lodSettingsPath(w.editorId)).c_str(), tree->swX, tree->swY, tree->stride, tree->minLevel, tree->maxLevel);
+		// Heights and water: for terrain LOD and for grass.
+		std::optional<world::Terrain> terrainData;
+		if (!opt.noTerrain || (model && !opt.noGrass))
+			terrainData = world::Terrain::build(lo, w.id);
 		if (!opt.noTerrain) {
-			const auto terrain = world::Terrain::build(lo, w.id);
+			const auto& terrain = *terrainData;
 			if (terrain.cells()) {
 				const auto nodes = landNodes(terrain, *tree);
 				// Only nodes whose terrain texture is installed: a tile naming a missing texture would draw wrong.
@@ -512,6 +518,15 @@ int run(const Options& opt, FILE* log)
 			if (opt.canaryBuilt)
 				oo.builtDiffuseOverride = kCanaryTexture;
 			oo.settlements = !opt.noSettlements;
+			std::optional<world::TerrainLayers> layers;
+			if (!opt.noGrass && terrainData && terrainData->cells()) {
+				layers = world::TerrainLayers::build(lo, w.id);
+				oo.grass.terrain = &*terrainData;
+				oo.grass.layers = &*layers;
+			}
+			oo.grass.enabled = !opt.noGrass;
+			if (opt.canaryGrass)
+				oo.grass.diffuseOverride = kCanaryTexture;
 			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
 			if (st.tiles) {
 				say(std::format("{}: objects: {} placed statics, {} tiles, {} shapes, {} triangles ({:.1f} s)", w.editorId, st.refs, st.tiles, st.shapes,
@@ -531,6 +546,16 @@ int run(const Options& opt, FILE* log)
 					std::fprintf(log, "    missing material %s (%zu shapes use their own textures instead)\n", m.c_str(), n);
 				if (st.builtPlacements)
 					say(std::format("  {} pieces you built in settlements drawn with generated LOD models", st.builtPlacements));
+				if (st.grassCards)
+					say(std::format("  {} grass billboards of {} kinds of grass", st.grassCards, st.grassKinds));
+				size_t grassLeftOut = 0;
+				for (auto& [m, n] : st.grassUnusable) {
+					grassLeftOut += n;
+					std::fprintf(log, "    grass model meshes\\%s gave no billboard (%zu spots left out)\n", m.c_str(), n);
+				}
+				if (grassLeftOut)
+					say(std::format("  {} kinds of grass gave no billboard (missing, or nothing to draw: {} spots left out; listed in the log)",
+						st.grassUnusable.size(), grassLeftOut));
 				if (st.generatedPlacements)
 					say(std::format("  {} large objects without a LOD model drawn with generated ones ({} models made, {} full models with nothing solid to keep)",
 						st.generatedPlacements, st.generatedModels, st.generatedEmpty));
@@ -541,11 +566,12 @@ int run(const Options& opt, FILE* log)
 	}
 	if (!built && !objectTiles)
 		throw std::runtime_error("no LOD tiles written (no worldspace with LOD settings and anything to draw)");
-	if (opt.canary || opt.canaryGenerated || opt.canaryBuilt) {
+	if (opt.canary || opt.canaryGenerated || opt.canaryBuilt || opt.canaryGrass) {
 		files[kCanaryTexture] = pinkDds();
 		emit(files);
 		say(opt.canary			? "CANARY build: everything distant from this output is drawn pink. Remove it after the test."
 			: opt.canaryBuilt	? "CANARY build: what you built in settlements is drawn pink, the rest as normal. Remove it after the test."
+			: opt.canaryGrass	? "CANARY build: the grass billboards are drawn pink, the rest as normal. Remove it after the test."
 								: "CANARY build: the generated LOD models are drawn pink, the rest as normal. Remove it after the test.");
 	}
 
@@ -556,7 +582,8 @@ int run(const Options& opt, FILE* log)
 		"tiles). Regenerate after changing mods that edit landscape or place objects with LOD.\n",
 		opt.canary ? "CANARY TEST BUILD: everything is drawn pink. Uninstall after the test.\n\n"
 		: opt.canaryGenerated ? "CANARY TEST BUILD: generated LOD models are drawn pink. Uninstall after the test.\n\n"
-		: opt.canaryBuilt	  ? "CANARY TEST BUILD: what you built in settlements is drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
+		: opt.canaryBuilt	  ? "CANARY TEST BUILD: what you built in settlements is drawn pink. Uninstall after the test.\n\n"
+		: opt.canaryGrass	  ? "CANARY TEST BUILD: the grass billboards are drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
 	{
 		auto f = createFile(opt.out / kMarker);
 		f << readme;
@@ -612,6 +639,10 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.noSave = true;
 		else if (a == "--no-settlements")
 			opt.noSettlements = true;
+		else if (a == "--no-grass")
+			opt.noGrass = true;
+		else if (a == "--canary-grass")
+			opt.canaryGrass = true;
 		else if (a == "--out")
 			opt.out = u8path(value());
 		else if (a == "--zip")
@@ -645,7 +676,7 @@ int main([[maybe_unused]] int argc, char** argv)
 		}
 	}
 	if (opt.out.empty())
-		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : opt.canaryBuilt ? "lodlite FO4 Canary Settlements" : "lodlite FO4 Output");
+		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : opt.canaryBuilt ? "lodlite FO4 Canary Settlements" : opt.canaryGrass ? "lodlite FO4 Canary Grass" : "lodlite FO4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 
