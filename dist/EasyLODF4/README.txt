@@ -103,9 +103,9 @@ Seeing what generated LOD adds
   in which only the generated LOD models are bright pink. Install it instead of the normal output
   to see which distant objects are new; remove it afterwards.
 
-If Fallout 4 is not found (GOG, Game Pass, other drive), run it from a command prompt:
-  EasyLODF4.exe --game "D:\Games\Fallout 4"
-  EasyLODF4.exe --help     lists all options (--plugins, --out, --world Commonwealth, ...)
+If Fallout 4 is not found (GOG, Game Pass, other drive), run it from a command prompt (with "start /wait", so the prompt waits for it):
+  start /wait EasyLODF4.exe --game "D:\Games\Fallout 4"
+  start /wait EasyLODF4.exe --help     lists all options (--plugins, --out, --world Commonwealth, ...)
 
 Uninstall: disable or remove the mod in Vortex. Nothing else was changed.
 

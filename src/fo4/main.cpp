@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.9.1";
+constexpr const char* kVersion = "0.9.2";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -136,11 +136,24 @@ fs::path programDir(const char* argv0)
 }
 
 // Double-clicked in Explorer: the console closes with the program, so wait for Enter.
-bool ownConsole()
+// A window program (no console of its own, so a double-click opens only the window). With
+// options it prints to the console it was started from (a .bat or a command prompt), or to a new
+// one it then waits on before closing. True when the console is its own.
+bool useConsole()
 {
 #ifdef _WIN32
-	DWORD ids[2];
-	return GetConsoleProcessList(ids, 2) == 1;
+	bool own = false;
+	if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+		if (!AllocConsole())
+			return false;
+		own = true;
+	}
+	FILE* f = nullptr;
+	freopen_s(&f, "CONOUT$", "w", stdout);
+	freopen_s(&f, "CONOUT$", "w", stderr);
+	freopen_s(&f, "CONIN$", "r", stdin);
+	SetConsoleOutputCP(CP_UTF8);
+	return own;
 #else
 	return false;
 #endif
@@ -640,7 +653,6 @@ int buildAll(Options opt, const fs::path& exeDir);
 int main([[maybe_unused]] int argc, char** argv)
 {
 #ifdef _WIN32
-	SetConsoleOutputCP(CP_UTF8);
 	// UTF-8 arguments: argv is in the ANSI code page on Windows.
 	int wargc = 0;
 	std::vector<std::string> args;
@@ -653,14 +665,9 @@ int main([[maybe_unused]] int argc, char** argv)
 	std::vector<std::string> args(argv, argv + argc);
 #endif
 	Options opt;
-	opt.pause = ownConsole();
 #ifdef _WIN32
-	// Double-clicked with no options: the window. The console it came with is hidden.
-	if (args.size() == 1 && opt.pause) {
-		if (HWND console = GetConsoleWindow())
-			ShowWindow(console, SW_HIDE);
-		FreeConsole();
-		opt.pause = false;
+	// No options: the window.
+	if (args.size() == 1) {
 		return fo4::runGui(opt, programDir(argv[0]), [](const Options& o, const std::function<void(const std::string&)>& echo) {
 			gEcho = echo;
 			const int rc = buildAll(o, programDir(nullptr));
@@ -669,6 +676,7 @@ int main([[maybe_unused]] int argc, char** argv)
 		});
 	}
 #endif
+	opt.pause = useConsole();
 	for (size_t i = 1; i < args.size(); ++i) {
 		const std::string& a = args[i];
 		auto value = [&]() -> std::string {

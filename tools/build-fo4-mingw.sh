@@ -43,5 +43,5 @@ done
 
 # the manifest: common controls 6 (the window's look) and DPI awareness
 ${CXX%g++*}windres --include-dir "$root/src/fo4" "$root/src/fo4/EasyLODF4.rc" -O coff -o obj/res.o
-$CXX -static -O2 -s -o EasyLODF4.exe obj/*.o -lcomctl32 -lshell32 -lole32 -ladvapi32 -luuid -lgdi32
+$CXX -static -O2 -s -mwindows -o EasyLODF4.exe obj/*.o -lcomctl32 -lshell32 -lole32 -ladvapi32 -luuid -lgdi32
 echo "built $work/EasyLODF4.exe"
