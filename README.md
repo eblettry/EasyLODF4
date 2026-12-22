@@ -1,7 +1,8 @@
-# lodlite-fo4
+# EasyLODF4
 
-A private, experimental Fallout 4 port of [lodlite](https://github.com/YoucefNabil/lodlite)
-(GPL-3.0, by its original author). The port adds `lodlite_fo4`, a standalone tool that reads a
+The Fallout 4 version of EasyLod: a private, experimental port of
+[lodlite](https://github.com/YoucefNabil/lodlite) (EasyLod, GPL-3.0, by its original author).
+The port adds EasyLODF4 (`EasyLODF4.exe`, the `lodlite_fo4` build target), a standalone tool that reads a
 deployed Fallout 4 install (Vortex or manual, no MO2 needed) and builds terrain LOD, object LOD
 and generated LOD models for large objects without one. Its code is in `src/fo4/`, with Fallout 4
 readers in `src/core/vfs/Ba2.*`, `src/core/vfs/GameData.*` and `src/core/material/`; the Windows

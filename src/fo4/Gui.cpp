@@ -71,7 +71,7 @@ struct State {
 };
 State* g = nullptr;
 
-std::filesystem::path iniPath() { return g->exeDir / "lodlite_fo4.ini"; }
+std::filesystem::path iniPath() { return g->exeDir / "EasyLODF4.ini"; }
 
 std::map<std::string, int> loadSettings()
 {
@@ -150,8 +150,8 @@ void startBuild()
 	o.canaryGenerated = test == 2;
 	o.canaryBuilt = test == 3;
 	o.canaryGrass = test == 4;
-	const char* name = o.canary ? "lodlite FO4 Canary" : o.canaryGenerated ? "lodlite FO4 Canary Generated" : o.canaryBuilt ? "lodlite FO4 Canary Settlements"
-		: o.canaryGrass ? "lodlite FO4 Canary Grass" : "lodlite FO4 Output";
+	const char* name = o.canary ? "EasyLODF4 Canary" : o.canaryGenerated ? "EasyLODF4 Canary Generated" : o.canaryBuilt ? "EasyLODF4 Canary Settlements"
+		: o.canaryGrass ? "EasyLODF4 Canary Grass" : "EasyLODF4 Output";
 	o.out = g->exeDir / name;
 	o.zip = g->exeDir / (std::string(name) + ".zip");
 	g->lastZip = o.zip;
@@ -283,7 +283,7 @@ LRESULT CALLBACK proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	case WM_CLOSE:
-		if (g->running && MessageBoxW(wnd, L"A build is still running. Quit anyway?", L"lodlite FO4", MB_YESNO | MB_ICONQUESTION) != IDYES)
+		if (g->running && MessageBoxW(wnd, L"A build is still running. Quit anyway?", L"EasyLODF4", MB_YESNO | MB_ICONQUESTION) != IDYES)
 			return 0;
 		saveSettings();
 		DestroyWindow(wnd);
@@ -323,12 +323,12 @@ int runGui(const ToolOptions& defaults, const std::filesystem::path& exeDir,
 	wc.hInstance = GetModuleHandleW(nullptr);
 	wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
 	wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-	wc.lpszClassName = L"lodliteFo4Window";
+	wc.lpszClassName = L"EasyLODF4Window";
 	wc.hIcon = LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
 	RegisterClassExW(&wc);
 	RECT r{0, 0, state.px(680), state.px(600)};
 	AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-	HWND wnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"lodlite FO4 - LOD generator", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+	HWND wnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"EasyLODF4 - Fallout 4 LOD generator", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
 		r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
 	if (!wnd)
 		return 1;

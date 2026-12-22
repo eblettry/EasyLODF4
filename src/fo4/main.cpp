@@ -47,9 +47,9 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.7.0-fo4-gui";
-constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
-constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
+constexpr const char* kVersion = "0.7.1";
+constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
+constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
 // 4x4 uncompressed BGRA8 DDS, one mip, bright pink: the --canary texture.
 std::vector<uint8_t> pinkDds()
@@ -85,8 +85,9 @@ std::function<void(const std::string&)> gEcho;
 void usage()
 {
 	std::printf(
-		"lodlite_fo4 %s: Fallout 4 terrain and object LOD from your installed load order.\n\n"
-		"Usage: lodlite_fo4 [options]\n"
+		"EasyLODF4 %s: Fallout 4 terrain and object LOD from your installed load order.\n"
+		"The Fallout 4 version of EasyLod (lodlite, by YoucefNabil, GPL-3.0).\n\n"
+		"Usage: EasyLODF4 [options]  (no options: the window)\n"
 		"  --game <dir>        Fallout 4 folder (default: found through the registry / Steam)\n"
 		"  --plugins <file>    plugins.txt (default: %%LOCALAPPDATA%%\\Fallout4\\plugins.txt)\n"
 		"  --ini-dir <dir>     folder of Fallout4.ini (default: Documents\\My Games\\Fallout4)\n"
@@ -98,20 +99,20 @@ void usage()
 		"  --grass-fullness F  how thickly each card is filled with tufts (default 1)\n"
 		"  --grass-height F    grass drawn this much taller (default 1)\n"
 		"  --grass-debris      also rubble, rock and plank \"grass\" kinds\n"
-		"  --out <dir>         output folder (default: \"lodlite FO4 Output\" next to the program)\n"
+		"  --out <dir>         output folder (default: \"EasyLODF4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
 		"  --threads <n>       worker threads (default: one per core)\n"
 		"  --extract <list>    copy the game files named in <list> (one Data path per line, a trailing\n"
 		"                      \\* for a whole folder) into a zip, with the materials and textures the\n"
-		"                      meshes and materials use (default zip: \"lodlite FO4 Extract.zip\")\n"
+		"                      meshes and materials use (default zip: \"EasyLODF4 Extract.zip\")\n"
 		"  --no-terrain        leave out terrain LOD;  --no-objects  leave out object LOD\n"
 		"  --no-generated      no generated LOD models for large objects that have none\n"
 		"  --canary-generated  normal build, but generated LOD models are drawn pink\n"
 		"  --canary-settlements normal build, but what you built in settlements is drawn pink\n"
 		"  --canary-grass      normal build, but the grass billboards are drawn pink\n"
 		"  --canary            test build: every generated tile is drawn bright pink, to check in game\n"
-		"                      that the game uses this output (default output: \"lodlite FO4 Canary\")\n\n"
+		"                      that the game uses this output (default output: \"EasyLODF4 Canary\")\n\n"
 		"Install the .zip as a mod in Vortex (drag it onto the Mods page), or copy the output\n"
 		"folder's contents into Fallout 4\\Data. Rerun after changing mods that edit landscape.\n",
 		kVersion);
@@ -146,7 +147,7 @@ void prepareOutput(const fs::path& out)
 	std::error_code ec;
 	if (fs::exists(out, ec) && !fs::is_empty(out, ec)) {
 		if (!fs::exists(out / kMarker, ec))
-			throw std::runtime_error("output folder " + pathU8(out) + " is not empty and was not made by lodlite_fo4: choose another --out");
+			throw std::runtime_error("output folder " + pathU8(out) + " is not empty and was not made by EasyLODF4: choose another --out");
 		for (const char* sub : {"meshes", "textures"}) {
 			fs::remove_all(out / sub, ec);
 			if (ec)
@@ -317,7 +318,7 @@ int extract(const vfs::GameData& data, const Options& opt, const std::function<v
 		bytesTotal += bytes->size();
 	}
 	// A referenced file that is not installed is worth knowing too, but only the listed ones are errors.
-	std::string report = "lodlite_fo4 " + std::string(kVersion) + " extract\n\nfile\tfrom\n" + manifest;
+	std::string report = "EasyLODF4 " + std::string(kVersion) + " extract\n\nfile\tfrom\n" + manifest;
 	if (!texturesNamed.empty())
 		report += "\ntextures used, not copied (#no-textures)\n" + texturesNamed;
 	if (!missing.empty()) {
@@ -325,7 +326,7 @@ int extract(const vfs::GameData& data, const Options& opt, const std::function<v
 		for (auto& m : missing)
 			report += m + "\n";
 	}
-	zip.add("lodlite-extract.txt", std::span(reinterpret_cast<const uint8_t*>(report.data()), report.size()));
+	zip.add("EasyLODF4-extract.txt", std::span(reinterpret_cast<const uint8_t*>(report.data()), report.size()));
 	zip.finish();
 	for (auto& m : missing)
 		say("  not found: " + m);
@@ -358,7 +359,7 @@ int run(const Options& opt, FILE* log)
 		throw std::runtime_error("Fallout 4 not found: pass its folder with --game \"C:\\...\\Fallout 4\"");
 	paths.pluginsTxt = opt.plugins.empty() ? vfs::GameData::defaultPluginsTxt() : opt.plugins;
 	paths.iniDir = opt.iniDir.empty() ? vfs::GameData::defaultIniDir() : opt.iniDir;
-	say("lodlite_fo4 " + std::string(kVersion));
+	say("EasyLODF4 " + std::string(kVersion));
 	say("game:        " + pathU8(paths.gameDir));
 	say("plugins.txt: " + (paths.pluginsTxt.empty() ? std::string("(none)") : pathU8(paths.pluginsTxt)));
 	say("ini folder:  " + (paths.iniDir.empty() ? std::string("(none)") : pathU8(paths.iniDir)));
@@ -590,7 +591,7 @@ int run(const Options& opt, FILE* log)
 	}
 
 	const std::string readme = std::format(
-		"{}LOD generated by lodlite_fo4 {} from {} active plugins: {} terrain tiles, {} object tiles.\n"
+		"{}LOD generated by EasyLODF4 {} (the Fallout 4 version of EasyLod / lodlite) from {} active plugins: {} terrain tiles, {} object tiles.\n"
 		"Terrain tiles use the installed terrain LOD textures; object tiles use each LOD model's own textures.\n"
 		"Install as a mod with priority over other LOD mods (it replaces their terrain and object LOD\n"
 		"tiles). Regenerate after changing mods that edit landscape or place objects with LOD.\n",
@@ -605,7 +606,7 @@ int run(const Options& opt, FILE* log)
 	}
 	say(std::format("written: {} ({} files)", pathU8(opt.out), written));
 	if (zip) {
-		zip->add("lodlite-fo4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
+		zip->add("EasyLODF4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
 		zip->finish();
 		say("written: " + pathU8(opt.zip) + "  <- install this in Vortex (drag it onto the Mods page)");
 	}
@@ -731,7 +732,7 @@ int buildAll(Options opt, const fs::path& exeDir)
 			std::fprintf(stderr, "%s\n", s.c_str());
 	};
 	if (opt.out.empty())
-		opt.out = exeDir / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : opt.canaryBuilt ? "lodlite FO4 Canary Settlements" : opt.canaryGrass ? "lodlite FO4 Canary Grass" : "lodlite FO4 Output");
+		opt.out = exeDir / (!opt.extractList.empty() ? "EasyLODF4 Extract" : opt.canary ? "EasyLODF4 Canary" : opt.canaryGenerated ? "EasyLODF4 Canary Generated" : opt.canaryBuilt ? "EasyLODF4 Canary Settlements" : opt.canaryGrass ? "EasyLODF4 Canary Grass" : "EasyLODF4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 

@@ -1,6 +1,6 @@
 #pragma once
-// lodlite_fo4's window (Windows only): what to build, grass settings, a test build choice, and the
-// log of the build as it runs. Settings are kept in lodlite_fo4.ini next to the program.
+// EasyLODF4's window (Windows only): what to build, grass settings, a test build choice, and the
+// log of the build as it runs. Settings are kept in EasyLODF4.ini next to the program.
 #include "ToolOptions.h"
 
 #include <filesystem>

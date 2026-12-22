@@ -1,10 +1,10 @@
 #!/bin/sh
-# Cross-builds lodlite_fo4.exe (Fallout 4 terrain LOD, no MO2) on Linux with MinGW-w64, as a
+# Cross-builds EasyLODF4.exe (Fallout 4 terrain LOD, no MO2) on Linux with MinGW-w64, as a
 # static executable that needs only DLLs every Windows has. The Visual Studio build (build.cmd,
 # target lodlite_fo4) is the main one; this is for building without Windows.
 #
 # Needs: x86_64-w64-mingw32-g++-posix 13+ (Ubuntu: apt install g++-mingw-w64-x86-64-posix), git.
-# Usage: tools/build-fo4-mingw.sh [work dir]   ->  <work dir>/lodlite_fo4.exe
+# Usage: tools/build-fo4-mingw.sh [work dir]   ->  <work dir>/EasyLODF4.exe
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=${1:-"$root/build/mingw"}
@@ -42,6 +42,6 @@ for f in "$root"/src/core/*/*.cpp "$root"/src/fo4/main.cpp "$root"/src/fo4/Objec
 done
 
 # the manifest: common controls 6 (the window's look) and DPI awareness
-${CXX%g++*}windres --include-dir "$root/src/fo4" "$root/src/fo4/lodlite_fo4.rc" -O coff -o obj/res.o
-$CXX -static -O2 -s -o lodlite_fo4.exe obj/*.o -lcomctl32 -lshell32 -lole32 -ladvapi32 -luuid -lgdi32
-echo "built $work/lodlite_fo4.exe"
+${CXX%g++*}windres --include-dir "$root/src/fo4" "$root/src/fo4/EasyLODF4.rc" -O coff -o obj/res.o
+$CXX -static -O2 -s -o EasyLODF4.exe obj/*.o -lcomctl32 -lshell32 -lole32 -ladvapi32 -luuid -lgdi32
+echo "built $work/EasyLODF4.exe"

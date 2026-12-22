@@ -612,8 +612,8 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					grassKinds[used[k]] = {atlas.uv[d], cards[k]->width, cards[k]->height};
 					++d;
 				}
-			out[grassFolder + "lodlite_grass.dds"] = writeDdsBc3(atlas.image, 128);
-			out[grassFolder + "lodlite_grass_n.dds"] = flatNormalDds();
+			out[grassFolder + "easylodf4_grass.dds"] = writeDdsBc3(atlas.image, 128);
+			out[grassFolder + "easylodf4_grass_n.dds"] = flatNormalDds();
 		}
 		stats.grassKinds = grassKinds.size();
 		for (const auto& s : grassSpots) {
@@ -704,8 +704,8 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					s.name = "obj-at";
 					s.diffuse = !options.diffuseOverride.empty() ? options.diffuseOverride
 						: !options.grass.diffuseOverride.empty() ? options.grass.diffuseOverride
-																 : grassFolder + "lodlite_grass.dds";
-					s.normal = grassFolder + "lodlite_grass_n.dds";
+																 : grassFolder + "easylodf4_grass.dds";
+					s.normal = grassFolder + "easylodf4_grass_n.dds";
 					s.alphaTest = true;
 					s.alphaThreshold = 128;
 					s.flags1 = kFlags1;
