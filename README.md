@@ -1,12 +1,28 @@
 # EasyLODF4
 
-The Fallout 4 version of EasyLod: a private, experimental port of
-[lodlite](https://github.com/YoucefNabil/lodlite) (EasyLod, GPL-3.0, by its original author).
-The port adds EasyLODF4 (`EasyLODF4.exe`, the `lodlite_fo4` build target), a standalone tool that reads a
-deployed Fallout 4 install (Vortex or manual, no MO2 needed) and builds terrain LOD, object LOD
-and generated LOD models for large objects without one. Its code is in `src/fo4/`, with Fallout 4
-readers in `src/core/vfs/Ba2.*`, `src/core/vfs/GameData.*` and `src/core/material/`; the Windows
-build script is `tools/build-fo4-mingw.sh`.
+The Fallout 4 version of EasyLod: an experimental port of
+[lodlite](https://github.com/YoucefNabil/lodlite) (EasyLod, by YoucefNabil, GPL-3.0) to
+Fallout 4. It adds EasyLODF4 (`EasyLODF4.exe`, the `lodlite_fo4` build target): a standalone
+Windows tool with a small window that reads a deployed Fallout 4 install (Vortex or manual, no
+MO2 needed) and builds, from the load order as installed:
+
+- **terrain LOD** from the final landscape heights;
+- **object LOD** from the LOD models plugins assign, static collections included;
+- **generated LOD** for large objects that have no LOD model, simplified from their full models;
+- **the player's save**: quest-switched objects as they are in that game (the Prydwen, the
+  Constitution), scrapped objects left out, and **settlement builds** given LOD;
+- **grass LOD**: grass billboards and a grass carpet laid on the ground, from each landscape
+  texture's grass, with density, thickness and height settings;
+- a shared **object texture sheet** (256/512/1024 pixels a texture), as the game's own LOD.
+
+The output is one folder and a .zip to install as a mod, with no plugin. Status: experimental,
+tested in game by one user on a large load order.
+
+Code: `src/fo4/` (the tool, object and grass LOD, save reading, texture sheet, window), with
+Fallout 4 readers in `src/core/vfs/Ba2.*`, `src/core/vfs/GameData.*` and `src/core/material/`.
+Build: the CMake target `lodlite_fo4` (Visual Studio), or `tools/build-fo4-mingw.sh` to
+cross-build `EasyLODF4.exe` on Linux with MinGW-w64. Texture decoding uses
+[bcdec](https://github.com/iOrange/bcdec) (MIT / Unlicense).
 
 The original lodlite README follows.
 
