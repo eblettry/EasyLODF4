@@ -213,6 +213,8 @@ public:
 			if (key.starts_with("meshes\\lodlite\\auto\\") && it->second) {
 				std::lock_guard statsLock(statsMutex_);
 				++(it->second->empty() ? stats_.generatedEmpty : stats_.generatedModels);
+				if (it->second->empty())
+					stats_.emptyModels.insert(lod::parseAutoLodPath(key)->second);
 			}
 		}
 		return it->second.get();
@@ -229,14 +231,25 @@ private:
 		if (!meshes)
 			return std::nullopt;
 		if (generated) {
-			// A LOD model made from the full model: only its opaque surfaces (the material file
-			// decides: no blending, cut-outs, decals), simplified to the level's error and budget.
-			std::erase_if(*meshes, [&](const nif::Mesh& m) {
+			// A LOD model made from the full model: its opaque surfaces (the material file decides:
+			// no blending, cut-outs, decals), simplified to the level's error and budget. A model
+			// that is all cut-outs (a truss bridge, gratings) keeps those, drawn as the game's LOD
+			// cut-out shapes, rather than nothing.
+			std::vector<nif::Mesh> cutouts;
+			std::erase_if(*meshes, [&](nif::Mesh& m) {
 				if (m.material.shader != nif::Material::Shader::Lighting)
 					return true;
 				const Look l = look(m.material);
-				return l.diffuse.empty() || l.alphaTest || l.blended || l.decal;
+				if (l.diffuse.empty() || l.blended || l.decal)
+					return true;
+				if (l.alphaTest) {
+					cutouts.push_back(std::move(m));
+					return true;
+				}
+				return false;
 			});
+			if (meshes->empty())
+				*meshes = std::move(cutouts);
 			*meshes = lod::simplifyModel(*meshes, generated->first, autoLod_);
 		}
 		std::vector<Part> parts;

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,7 @@ struct ObjectLodStats {
 	size_t grassDebrisKinds = 0;              // kinds left out as debris (GrassLodOptions::debris)
 	std::map<std::string, size_t> grassUnusable;  // grass model -> spots left out (missing, or nothing to draw)
 	size_t generatedModels = 0, generatedEmpty = 0;  // generated models built; full models with nothing left to draw
+	std::set<std::string> emptyModels;               // those full models
 	std::map<std::string, size_t> missingTextures;   // diffuse texture no mod or archive has -> LOD model shapes left out for it
 };
 

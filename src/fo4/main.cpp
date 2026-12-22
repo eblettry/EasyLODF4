@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.9.8";
+constexpr const char* kVersion = "0.9.9";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -612,8 +612,10 @@ int run(const Options& opt, FILE* log)
 					say(std::format("  {} kinds of grass gave no billboard (missing, or nothing to draw: {} spots left out; listed in the log)",
 						st.grassUnusable.size(), grassLeftOut));
 				if (st.generatedPlacements)
-					say(std::format("  {} large objects without a LOD model drawn with generated ones ({} models made, {} full models with nothing solid to keep)",
+					say(std::format("  {} large objects without a LOD model drawn with generated ones ({} models made, {} full models with nothing to keep, listed in the log)",
 						st.generatedPlacements, st.generatedModels, st.generatedEmpty));
+				for (const auto& m : st.emptyModels)
+					std::fprintf(log, "    full model %s: nothing to keep for LOD (only see-through, decal or unreadable surfaces)\n", m.c_str());
 				objectTiles += st.tiles;
 				emit(objects);
 			}
