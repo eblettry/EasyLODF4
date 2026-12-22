@@ -123,11 +123,71 @@ struct Part {
 	std::optional<std::array<float, 2>> atlasShift;  // UVs within one repeat: the shift into [0, 1] (can go in the atlas)
 };
 
+// The material swaps one placed object is drawn with (its base's, its collection's, its own),
+// merged: material file (lower case, relative to Data\Materials) -> its replacement and palette row.
+struct Swap {
+	std::unordered_map<std::string, std::pair<std::string, float>> materials;
+	float colorIndex = -1;  // the base's MODC: palette row of its palette materials
+};
+
+std::string swapKey(std::string_view stored)
+{
+	std::string p = vfs::normalizePath(std::string(stored));
+	if (const size_t at = ("\\" + p).find("\\materials\\"); at != std::string::npos)
+		p = p.substr(at + 10);
+	while (p.starts_with('\\'))
+		p.erase(0, 1);
+	return p;
+}
+
 // Parsed LOD models, shared between threads.
 class Models {
 public:
-	Models(const vfs::AssetSource& assets, ObjectLodStats& stats, std::mutex& statsMutex, const lod::AutoLodConfig& autoLod)
-		: assets_(assets), stats_(stats), statsMutex_(statsMutex), autoLod_(autoLod) {}
+	Models(const vfs::AssetSource& assets, ObjectLodStats& stats, std::mutex& statsMutex, const lod::AutoLodConfig& autoLod,
+		const std::vector<Swap>& swaps)
+		: assets_(assets), stats_(stats), statsMutex_(statsMutex), autoLod_(autoLod), swaps_(swaps) {}
+
+	// The model with a material swap (index into the swaps; 0: none). nullptr: missing or unreadable.
+	const std::vector<Part>* get(const std::string& lodPath, uint32_t swap)
+	{
+		if (!swap || swap >= swaps_.size())
+			return get(lodPath);
+		const auto* plain = get(lodPath);
+		if (!plain)
+			return nullptr;
+		const std::string key = vfs::normalizePath(lodPath) + "|" + std::to_string(swap);
+		{
+			std::lock_guard lock(mutex_);
+			if (auto it = cache_.find(key); it != cache_.end())
+				return it->second.get();
+		}
+		std::vector<Part> parts;
+		for (const Part& orig : *plain) {
+			Part p;
+			p.look = look(orig.mesh.material, &swaps_[swap]);
+			if (p.look.diffuse.empty())
+				continue;
+			if (p.look.diffuse != orig.look.diffuse && !assets_.stamp(p.look.diffuse)) {
+				std::lock_guard lock(statsMutex_);
+				++stats_.missingTextures[p.look.diffuse];
+				continue;
+			}
+			p.mesh = orig.mesh;
+			if (p.look.uvScale != orig.look.uvScale || p.look.uvOffset != orig.look.uvOffset)
+				for (auto& uv : p.mesh.uvs) {
+					const float u = orig.look.uvScale[0] ? (uv[0] - orig.look.uvOffset[0]) / orig.look.uvScale[0] : uv[0];
+					const float v = orig.look.uvScale[1] ? (uv[1] - orig.look.uvOffset[1]) / orig.look.uvScale[1] : uv[1];
+					uv = {u * p.look.uvScale[0] + p.look.uvOffset[0], v * p.look.uvScale[1] + p.look.uvOffset[1]};
+				}
+			p.atlasShift = uvShiftIntoRepeat(p.mesh.uvs);
+			parts.push_back(std::move(p));
+		}
+		std::lock_guard lock(mutex_);
+		auto [it, added] = cache_.try_emplace(key);
+		if (added)
+			it->second = std::make_unique<std::vector<Part>>(std::move(parts));
+		return it->second.get();
+	}
 
 	// nullptr: missing or unreadable.
 	const std::vector<Part>* get(const std::string& lodPath)
@@ -202,7 +262,7 @@ private:
 		return parts;
 	}
 
-	Look look(const nif::Material& m)
+	Look look(const nif::Material& m, const Swap* swap = nullptr)
 	{
 		Look l;
 		l.diffuse = vfs::normalizePath(m.textures[0]);
@@ -223,7 +283,14 @@ private:
 		std::string stored = vfs::normalizePath(m.materialFile);
 		if (const size_t at = ("\\" + stored).find("\\materials\\"); at != std::string::npos)
 			stored = stored.substr(at);
-		const std::string file = stored.starts_with("materials\\") ? stored : "materials\\" + stored;
+		std::string file = stored.starts_with("materials\\") ? stored : "materials\\" + stored;
+		float swapColor = -1;
+		if (swap) {
+			if (auto it = swap->materials.find(swapKey(file)); it != swap->materials.end()) {
+				file = "materials\\" + it->second.first;
+				swapColor = it->second.second;
+			}
+		}
 		std::optional<material::Material> mat;
 		{
 			std::lock_guard lock(mutex_);
@@ -246,6 +313,10 @@ private:
 		if (mat->grayscaleToPalette && !mat->greyscale.empty()) {
 			l.palette = material::textureDataPath(mat->greyscale);
 			l.paletteScale = mat->grayscaleToPaletteScale;
+			if (swapColor >= 0)
+				l.paletteScale = swapColor;
+			else if (swap && swap->colorIndex >= 0)
+				l.paletteScale = swap->colorIndex;
 		}
 		l.normal = material::textureDataPath(mat->normal);
 		l.specular = material::textureDataPath(mat->smoothSpec);
@@ -264,6 +335,7 @@ private:
 	ObjectLodStats& stats_;
 	std::mutex& statsMutex_;
 	const lod::AutoLodConfig& autoLod_;
+	const std::vector<Swap>& swaps_;
 	std::mutex mutex_;
 	std::unordered_map<std::string, std::unique_ptr<std::vector<Part>>> cache_;
 	std::unordered_map<std::string, material::Material> materials_;
@@ -277,6 +349,7 @@ struct Instance {
 	const world::BaseObject* base;
 	const std::array<std::string, 4>* lod;  // the base's LOD models, or generated ones (empty: none at that level)
 	bool built = false;                     // built by the player in a settlement
+	uint32_t swap = 0;                      // its material swaps (index into the swaps; 0: none)
 };
 
 struct Placed {
@@ -508,6 +581,28 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		++(built ? stats.builtPlacements : stats.generatedPlacements);
 		return &it->second;
 	};
+	// Material swaps (recolours: red pipes, painted smokestacks...), merged per combination in use.
+	std::vector<Swap> swaps(1);
+	std::map<std::tuple<uint32_t, uint32_t, uint32_t, float>, uint32_t> swapIndex;
+	auto swapFor = [&](const world::BaseObject& base, uint32_t collectionSwap, uint32_t refSwap) -> uint32_t {
+		if (!base.materialSwap && !collectionSwap && !refSwap && base.colorIndex < 0)
+			return 0;
+		const auto key = std::make_tuple(base.materialSwap, collectionSwap, refSwap, base.colorIndex);
+		if (auto it = swapIndex.find(key); it != swapIndex.end())
+			return it->second;
+		Swap s;
+		s.colorIndex = base.colorIndex;
+		for (const uint32_t id : {base.materialSwap, collectionSwap, refSwap})  // later ones win
+			if (auto it = model.materialSwaps.find(id); id && it != model.materialSwaps.end())
+				for (const auto& sub : it->second.substitutions)
+					if (!sub.from.empty() && !sub.to.empty())
+						s.materials[swapKey(sub.from)] = {swapKey(sub.to), sub.colorIndex};
+		const uint32_t idx = s.materials.empty() && s.colorIndex < 0 ? 0 : static_cast<uint32_t>(swaps.size());
+		if (idx)
+			swaps.push_back(std::move(s));
+		swapIndex[key] = idx;
+		return idx;
+	};
 	std::vector<Instance> instances;
 	for (auto& [id, ref] : refs) {
 		// What the game's own LOD and xLODGen show: every reference not deleted or disabled by its
@@ -520,7 +615,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {
 			if (const auto* lod = lodModels(bit->second, ref->scale, *ref))
-				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod, ref->built});
+				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod, ref->built, swapFor(bit->second, 0, ref->materialSwap)});
 			continue;
 		}
 		auto cit = model.collections.find(ref->base);
@@ -536,10 +631,14 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					continue;
 				const auto off = apply(rot, pl.pos);
 				instances.push_back({{ref->pos[0] + ref->scale * off[0], ref->pos[1] + ref->scale * off[1], ref->pos[2] + ref->scale * off[2]},
-					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod, ref->built});
+					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod, ref->built,
+					swapFor(pit->second, cit->second.materialSwap, ref->materialSwap)});
 			}
 		}
 	}
+	for (const Instance& in : instances)
+		stats.swappedPlacements += in.swap != 0;
+	stats.swapCombinations = swaps.size() - 1;
 	std::map<TileKey, std::vector<Placed>> tiles;
 	for (const Instance& in : instances) {
 		const std::array<int, 2> cell{static_cast<int>(std::floor(in.pos[0] / kCell)), static_cast<int>(std::floor(in.pos[1] / kCell))};
@@ -561,7 +660,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	}
 
 	std::mutex statsMutex, outMutex;
-	Models models(assets, stats, statsMutex, autoLod);
+	Models models(assets, stats, statsMutex, autoLod, swaps);
 
 	// Grass billboards, in the level-4 tiles: one card image per kind of grass, rendered from its
 	// model and texture, packed into the worldspace's grass atlas.
@@ -733,13 +832,13 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	const bool canary = !options.diffuseOverride.empty() || !options.generatedDiffuseOverride.empty() || !options.builtDiffuseOverride.empty();
 	std::optional<TexAtlas> atlas;
 	if (options.atlasTile && !canary) {
-		std::set<std::string> used;
+		std::set<std::pair<std::string, uint32_t>> used;
 		for (const auto& [k, v] : tiles)
 			for (const Placed& p : v)
-				used.insert(*p.model);
+				used.insert({*p.model, p.instance->swap});
 		std::set<TexKey> keys;
-		for (const auto& path : used)
-			if (const auto* parts = models.get(path))
+		for (const auto& [path, swap] : used)
+			if (const auto* parts = models.get(path, swap))
 				for (const Part& part : *parts)
 					if (part.atlasShift)
 						keys.insert(part.look.key());
@@ -755,12 +854,12 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	// baked once each to their colours, as the LOD shader does not look the palette up.
 	std::map<TexKey, std::string> paletteBaked;
 	if (!canary) {
-		std::set<std::string> used;
+		std::set<std::pair<std::string, uint32_t>> used;
 		for (const auto& [k, v] : tiles)
 			for (const Placed& p : v)
-				used.insert(*p.model);
-		for (const auto& path : used)
-			if (const auto* parts = models.get(path))
+				used.insert({*p.model, p.instance->swap});
+		for (const auto& [path, swap] : used)
+			if (const auto* parts = models.get(path, swap))
 				for (const Part& part : *parts)
 					if (!part.look.palette.empty() && !(atlas && part.atlasShift && atlas->find(part.look.key()))) {
 						TexKey k{part.look.diffuse, {}, {}, part.look.alphaTest, part.look.palette, part.look.paletteScale};
@@ -793,13 +892,13 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		// One shape per look and alpha mode, split when it outgrows the 16-bit counts.
 		std::map<Look, std::vector<nif::LodShape>> byLook;
 		for (const Placed& p : *work[w].second) {
-			const auto* parts = models.get(*p.model);
+			const auto* parts = models.get(*p.model, p.instance->swap);
 			bool generated = p.model->starts_with("meshes\\lodlite\\auto\\");
 			if ((!parts || parts->empty()) && generated && p.instance->base->hasLodModel()) {
 				// a generated model in place of the object's own that came out empty: its own
 				const int levelIdx = std::clamp(std::countr_zero(static_cast<unsigned>(key.level)) - 2, 0, 3);
 				if (const auto& own = p.instance->base->lod[levelIdx]; !own.empty()) {
-					parts = models.get(own);
+					parts = models.get(own, p.instance->swap);
 					generated = false;
 				}
 			}

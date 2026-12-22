@@ -53,6 +53,10 @@ struct BaseObject {
 	uint32_t material = 0;
 	// MODL's MODS: texture sets the game puts on some of the model's shapes.
 	std::vector<AlternateTexture> alternates;
+	// Fallout 4: MODS, the material swap (MSWP) the model is drawn with, and MODC, the row of the
+	// grayscale palettes its palette materials use (-1: their own).
+	uint32_t materialSwap = 0;
+	float colorIndex = -1;
 
 	bool hasLodModel() const
 	{
@@ -71,6 +75,7 @@ struct Placement {
 	uint32_t flags = 0;
 	uint32_t enableParent = 0;
 	uint8_t enableParentFlags = 0;  // bit 0: opposite of parent
+	uint32_t materialSwap = 0;      // Fallout 4 XMSP: material swap (MSWP) for this reference
 	// Disabled when the game starts: own flag, or through the enable-parent chain (a parent that
 	// starts disabled disables its children; "opposite" children the other way round). Set by build().
 	bool startsDisabled = false;
@@ -123,6 +128,17 @@ struct CollectionPart {
 struct StaticCollection {
 	std::string editorId;
 	std::vector<CollectionPart> parts;
+	uint32_t materialSwap = 0;  // Fallout 4 MODS: material swap for all its parts
+};
+
+// Fallout 4 MSWP: material files replaced by others (paths relative to Data\Materials, as stored),
+// each optionally with the grayscale palette row its replacement uses (-1: its own).
+struct MaterialSwap {
+	struct Substitution {
+		std::string from, to;
+		float colorIndex = -1;
+	};
+	std::vector<Substitution> substitutions;
 };
 
 // LCTN: location hierarchy (EDID + parent LCTN PNAM), used for BOS location filters.
@@ -166,6 +182,7 @@ struct WorldModel {
 	std::unordered_map<uint32_t, Grass> grasses;
 	std::unordered_map<uint32_t, Location> locations;
 	std::unordered_map<uint32_t, StaticCollection> collections;
+	std::unordered_map<uint32_t, MaterialSwap> materialSwaps;
 	std::unordered_map<uint32_t, Worldspace> worlds;
 	// The IDs above are runtime FormIDs (they follow the load order); these keys do not, for
 	// manifests and input hashes.

@@ -127,6 +127,7 @@ namespace {
 		std::vector<std::pair<uint32_t, Grass>> grasses;
 		std::vector<std::pair<uint32_t, Location>> locations;
 		std::vector<std::pair<uint32_t, StaticCollection>> collections;
+		std::vector<std::pair<uint32_t, MaterialSwap>> materialSwaps;
 		std::vector<World> worlds;
 		std::vector<CellLoc> cellLocs;
 		std::vector<Ref> refs;
@@ -254,7 +255,7 @@ namespace {
 				++out.unresolved;
 			return g;
 		};
-		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("GRAS") || label == sig("LCTN") || label == sig("QUST") || label == sig("SCOL") || kindOf(label).has_value(); };
+		auto topFilter = [](Sig label) { return label == sig("WRLD") || label == sig("MATO") || label == sig("TXST") || label == sig("LTEX") || label == sig("GRAS") || label == sig("LCTN") || label == sig("QUST") || label == sig("SCOL") || label == sig("MSWP") || kindOf(label).has_value(); };
 
 		plugin.walk(topFilter, [&](const RecordView& r, const WalkContext& ctx) {
 			if (auto kind = kindOf(r.type); kind && ctx.topLabel == r.type) {
@@ -273,8 +274,12 @@ namespace {
 					else if (t == sig("MNAM") && *kind == BaseKind::Static && f.size() >= 4 * 260)
 						for (size_t l = 0; l < 4; ++l)
 							b.lod[l] = zstr(f.subspan(l * 260, 260));
+					else if (t == sig("MODS") && f.size() == 4)  // Fallout 4: a material swap
+						b.materialSwap = rd<uint32_t>(f, 0) ? global(rd<uint32_t>(f, 0)) : 0;
 					else if (t == sig("MODS"))
 						b.alternates = readAlternates(f, global);
+					else if (t == sig("MODC") && f.size() >= 4)
+						b.colorIndex = rd<float>(f, 0);
 					else if (t == sig("DNAM") && *kind == BaseKind::Static && f.size() >= 8)  // max angle (f32), MATO
 						if (const uint32_t mato = rd<uint32_t>(f, 4))
 							b.material = global(mato);
@@ -289,6 +294,8 @@ namespace {
 				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
 					if (t == sig("EDID"))
 						c.editorId = zstr(f);
+					else if (t == sig("MODS") && f.size() == 4)
+						c.materialSwap = rd<uint32_t>(f, 0) ? global(rd<uint32_t>(f, 0)) : 0;
 					else if (t == sig("ONAM") && f.size() >= 4)
 						c.parts.push_back({global(rd<uint32_t>(f, 0)), {}});
 					else if (t == sig("DATA") && !c.parts.empty() && c.parts.back().placements.empty())
@@ -303,6 +310,20 @@ namespace {
 						}
 				});
 				out.collections.emplace_back(id, std::move(c));
+			} else if (r.type == sig("MSWP") && ctx.topLabel == r.type) {
+				const uint32_t id = global(r.formId);
+				if (!id)
+					return;
+				MaterialSwap ms;
+				forEachField(r.data(), [&](Sig t, std::span<const uint8_t> f) {
+					if (t == sig("BNAM"))
+						ms.substitutions.push_back({std::string(zstr(f)), {}});
+					else if (t == sig("SNAM") && !ms.substitutions.empty())
+						ms.substitutions.back().to = zstr(f);
+					else if (t == sig("CNAM") && f.size() >= 4 && !ms.substitutions.empty())
+						ms.substitutions.back().colorIndex = rd<float>(f, 0);
+				});
+				out.materialSwaps.emplace_back(id, std::move(ms));
 			} else if (r.type == sig("MATO") && ctx.topLabel == r.type) {
 				const uint32_t id = global(r.formId);
 				if (!id)
@@ -448,6 +469,8 @@ namespace {
 						}
 					else if (t == sig("XSCL") && f.size() >= 4)
 						p.scale = rd<float>(f, 0);
+					else if (t == sig("XMSP") && f.size() >= 4)
+						p.materialSwap = rd<uint32_t>(f, 0) ? global(rd<uint32_t>(f, 0)) : 0;
 					else if (t == sig("XESP") && f.size() >= 5) {
 						p.enableParent = global(rd<uint32_t>(f, 0));
 						p.enableParentFlags = f[4];
@@ -597,6 +620,8 @@ WorldModel build(const LoadOrder& lo, BuildStats* stats)
 			m.grasses[id] = std::move(g);
 		for (auto& [id, loc] : d.locations)
 			m.locations[id] = std::move(loc);
+		for (auto& [id, ms] : d.materialSwaps)
+			m.materialSwaps[id] = std::move(ms);
 		for (auto& [id, c] : d.collections)
 			m.collections[id] = std::move(c);
 		for (auto& w : d.worlds) {
