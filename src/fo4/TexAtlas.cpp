@@ -46,6 +46,36 @@ std::array<float, 4> sampleWrap(const Image& t, float u, float v)
 	return r;
 }
 
+}  // namespace
+
+std::optional<Image> readDiffuse(const vfs::AssetSource& assets, const std::string& diffuse, const std::string& palette, float paletteScale,
+	int maxSize)
+{
+	auto bytes = assets.read(diffuse);
+	auto img = bytes ? decodeDds(*bytes, maxSize) : std::nullopt;
+	if (!img || !img->w || !img->h || palette.empty())
+		return img;
+	auto pb = assets.read(palette);
+	auto pal = pb ? decodeDds(*pb, 512) : std::nullopt;
+	if (!pal || !pal->w || !pal->h)
+		return img;
+	// one palette row, sampled at the material's scale (clamped, as the game does)
+	const int row = std::clamp(static_cast<int>(std::clamp(paletteScale, 0.0f, 1.0f) * pal->h), 0, pal->h - 1);
+	std::array<std::array<uint8_t, 3>, 256> lut;
+	for (int g = 0; g < 256; ++g) {
+		const int x = std::clamp(static_cast<int>((g + 0.5f) / 256.0f * pal->w), 0, pal->w - 1);
+		const uint8_t* c = &pal->rgba[(size_t(row) * pal->w + x) * 4];
+		lut[g] = {c[0], c[1], c[2]};
+	}
+	for (size_t i = 0; i < img->rgba.size(); i += 4) {
+		const auto& c = lut[img->rgba[i + 1]];
+		img->rgba[i] = c[0], img->rgba[i + 1] = c[1], img->rgba[i + 2] = c[2];
+	}
+	return img;
+}
+
+namespace {
+
 // Morton (Z-order) cell index -> x, y: slots of falling power-of-two sizes laid in this order pack
 // without gaps, and a page that is half used is its top half.
 std::array<uint32_t, 2> demorton(uint64_t i)
@@ -199,8 +229,11 @@ void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::ve
 			for (int m = 0; m < 3; ++m) {
 				if (paths[m].empty())
 					continue;
-				auto bytes = assets_.read(paths[m]);
-				auto img = bytes ? decodeDds(*bytes, static_cast<int>(std::bit_ceil(inner))) : std::nullopt;
+				std::optional<Image> img;
+				if (m == 0)
+					img = readDiffuse(assets_, paths[m], pl.key->palette, pl.key->paletteScale, static_cast<int>(std::bit_ceil(inner)));
+				else if (auto bytes = assets_.read(paths[m]))
+					img = decodeDds(*bytes, static_cast<int>(std::bit_ceil(inner)));
 				if (!img || !img->w || !img->h)
 					continue;
 				for (uint32_t y = 0; y < pl.side; ++y)

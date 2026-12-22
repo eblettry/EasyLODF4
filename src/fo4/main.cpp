@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.9.4";
+constexpr const char* kVersion = "0.9.5";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -589,6 +589,8 @@ int run(const Options& opt, FILE* log)
 					std::fprintf(log, "    missing material %s (%zu shapes use their own textures instead)\n", m.c_str(), n);
 				if (st.builtPlacements)
 					say(std::format("  {} pieces you built in settlements drawn with generated LOD models", st.builtPlacements));
+				if (st.paletteBaked)
+					say(std::format("  {} palette-coloured textures (bricks...) baked to their colours", st.paletteBaked));
 				if (st.upgradedPlacements)
 					say(std::format("  {} large objects drawn with models made from their full models nearby (instead of their own LOD models)", st.upgradedPlacements));
 				if (st.atlasPages)

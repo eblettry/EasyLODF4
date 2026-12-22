@@ -21,8 +21,16 @@ namespace lodlite::fo4 {
 struct TexKey {
 	std::string diffuse, normal, specular;  // lower-case textures\ paths; normal/specular empty: flat, none
 	bool alpha = false;                     // alpha-tested
+	// Grayscale-to-palette materials (the game's bricks...): the diffuse holds palette positions
+	// in green, and the colour is the palette texture's at (green, paletteScale).
+	std::string palette;
+	float paletteScale = 0;
 	auto operator<=>(const TexKey&) const = default;
 };
+
+// A diffuse texture as the game colours it: decoded (up to maxSize), through its palette if any.
+std::optional<Image> readDiffuse(const vfs::AssetSource& assets, const std::string& diffuse, const std::string& palette, float paletteScale,
+	int maxSize);
 
 struct TexSlot {
 	uint32_t page = 0;

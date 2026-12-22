@@ -105,12 +105,15 @@ bool autoLodCandidate(const world::BaseObject& base)
 // What a LOD shape draws with: the textures and alpha settings the game uses for it.
 struct Look {
 	std::string diffuse, normal, specular;
+	std::string palette;  // grayscale-to-palette: the palette texture (diffuse green -> colour)
+	float paletteScale = 0;
 	bool alphaTest = false, twoSided = false;
 	uint8_t threshold = 128;
 	float backlightPower = 0;  // leaves lit from behind (tree LOD materials)
 	bool blended = false, decal = false;  // only to leave such surfaces out of generated models
 	std::array<float, 2> uvScale{1, 1}, uvOffset{0, 0};  // the material's, applied to the UVs when loaded
-	auto tie() const { return std::tie(diffuse, normal, specular, alphaTest, twoSided, threshold, backlightPower); }
+	auto tie() const { return std::tie(diffuse, normal, specular, palette, paletteScale, alphaTest, twoSided, threshold, backlightPower); }
+	TexKey key() const { return {diffuse, normal, specular, alphaTest, palette, paletteScale}; }
 	bool operator<(const Look& o) const { return tie() < o.tie(); }
 };
 
@@ -240,6 +243,10 @@ private:
 			return l;
 		}
 		l.diffuse = material::textureDataPath(mat->diffuse);
+		if (mat->grayscaleToPalette && !mat->greyscale.empty()) {
+			l.palette = material::textureDataPath(mat->greyscale);
+			l.paletteScale = mat->grayscaleToPaletteScale;
+		}
 		l.normal = material::textureDataPath(mat->normal);
 		l.specular = material::textureDataPath(mat->smoothSpec);
 		l.alphaTest = mat->alphaTest;
@@ -735,13 +742,49 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			if (const auto* parts = models.get(path))
 				for (const Part& part : *parts)
 					if (part.atlasShift)
-						keys.insert({part.look.diffuse, part.look.normal, part.look.specular, part.look.alphaTest});
+						keys.insert(part.look.key());
 		atlas.emplace(assets, options.atlasTile, grassFolder, options.threads);
 		atlas->build(keys, out);
 		stats.atlasTextures = atlas->stats().textures;
 		stats.atlasPages = atlas->stats().pages;
 		stats.atlasBytes = atlas->stats().bytes;
 		stats.atlasUnreadable = atlas->stats().unreadable;
+	}
+
+	// Grayscale-to-palette textures that repeat (not in the sheet), or every one without the sheet:
+	// baked once each to their colours, as the LOD shader does not look the palette up.
+	std::map<TexKey, std::string> paletteBaked;
+	if (!canary) {
+		std::set<std::string> used;
+		for (const auto& [k, v] : tiles)
+			for (const Placed& p : v)
+				used.insert(*p.model);
+		for (const auto& path : used)
+			if (const auto* parts = models.get(path))
+				for (const Part& part : *parts)
+					if (!part.look.palette.empty() && !(atlas && part.atlasShift && atlas->find(part.look.key()))) {
+						TexKey k{part.look.diffuse, {}, {}, part.look.alphaTest, part.look.palette, part.look.paletteScale};
+						if (!paletteBaked.contains(k))
+							paletteBaked[k] = grassFolder + std::format("easylodf4_palette{}.dds", paletteBaked.size());
+					}
+		const std::vector<std::pair<const TexKey*, const std::string*>> todo = [&] {
+			std::vector<std::pair<const TexKey*, const std::string*>> v;
+			for (const auto& [k, path] : paletteBaked)
+				v.push_back({&k, &path});
+			return v;
+		}();
+		std::mutex bakedMutex;
+		parallelFor(todo.size(), options.threads, [&](size_t i) {
+			const TexKey& k = *todo[i].first;
+			const int cap = static_cast<int>(std::max<uint32_t>(options.atlasTile, 1024));
+			auto img = readDiffuse(assets, k.diffuse, k.palette, k.paletteScale, cap);
+			if (!img)
+				return;
+			auto bytes = writeDdsBc3(*img, k.alpha ? 128.0f : 0.0f);
+			std::lock_guard lock(bakedMutex);
+			out[*todo[i].second] = std::move(bytes);
+		});
+		stats.paletteBaked = paletteBaked.size();
 	}
 
 	parallelFor(work.size(), options.threads, [&](size_t w) {
@@ -775,12 +818,18 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					look.diffuse = options.generatedDiffuseOverride;
 				if (p.instance->built && !options.builtDiffuseOverride.empty())
 					look.diffuse = options.builtDiffuseOverride;
-				const TexSlot* slot = atlas && part.atlasShift ? atlas->find({part.look.diffuse, part.look.normal, part.look.specular, part.look.alphaTest}) : nullptr;
+				const TexSlot* slot = atlas && part.atlasShift ? atlas->find(part.look.key()) : nullptr;
 				if (slot) {
 					look.diffuse = atlas->diffusePath(slot->page);
 					look.normal = atlas->normalPath(slot->page);
 					look.specular = atlas->specularPath(slot->page);
+				} else if (!part.look.palette.empty() && look.diffuse == part.look.diffuse) {
+					if (auto it = paletteBaked.find({part.look.diffuse, {}, {}, part.look.alphaTest, part.look.palette, part.look.paletteScale});
+						it != paletteBaked.end())
+						look.diffuse = it->second;
 				}
+				look.palette.clear();
+				look.paletteScale = 0;
 				auto& list = byLook[look];
 				if (list.empty() || !nif::shapeHasRoom(list.back(), m.positions.size(), m.triangles.size())) {
 					nif::LodShape s;
