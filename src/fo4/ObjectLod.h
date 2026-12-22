@@ -53,6 +53,9 @@ struct ObjectLodOptions {
 	// as the game's own LOD and xLODGen do (the Prydwen and other quest-enabled structures are
 	// drawn). false: only references present whatever quests do (lodlite's Skyrim rule).
 	bool includeSwitchable = true;
+	// The model's enable states are a save's (world::applyCurrentFlags): draw what is there in
+	// that game, quest-switched or not; overrides includeSwitchable.
+	bool currentState = false;
 	// LOD models made from the full models of large statics no mod gives one (lod/AutoLod). The
 	// Fallout 4 defaults are stricter than lodlite's Skyrim ones: its worldspace is densely built,
 	// and object LOD has no atlas here, so every generated shape is a draw call.

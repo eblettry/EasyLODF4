@@ -505,6 +505,25 @@ bool isGeneratedLodPlugin(std::string_view name)
 	return n == "dyndolod.esm" || n == "dyndolod.esp" || n == "occlusion.esp" || n == kLodlitePluginName;
 }
 
+size_t applyCurrentFlags(WorldModel& m, const std::unordered_map<uint32_t, uint32_t>& flagsByRef)
+{
+	constexpr uint32_t kState = RecFlag::Deleted | RecFlag::InitiallyDisabled;
+	size_t changed = 0;
+	std::unordered_set<uint32_t> questRefs;
+	for (auto& [wid, w] : m.worlds)
+		for (auto& [id, p] : w.refs) {
+			if (p.questControlled)
+				questRefs.insert(id);
+			if (auto it = flagsByRef.find(id); it != flagsByRef.end()) {
+				const uint32_t f = (p.flags & ~kState) | (it->second & kState);
+				changed += f != p.flags;
+				p.flags = f;
+			}
+		}
+	resolveEnableState(m, questRefs);
+	return changed;
+}
+
 WorldModel build(const LoadOrder& lo, BuildStats* stats)
 {
 	const auto t0 = std::chrono::steady_clock::now();

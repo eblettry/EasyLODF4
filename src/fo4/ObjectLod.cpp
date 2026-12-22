@@ -289,10 +289,11 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			return &base.lod;
 		if (!autoLod.enabled || !autoLodCandidate(base))
 			return nullptr;
-		// Only objects that are always there: none a quest can switch on or off (enable parents),
-		// which a LOD model would show where the game has nothing; and not Persistent + IsFullLOD,
+		// Without a save, only objects that are always there: none a quest can switch on or off
+		// (enable parents), which a LOD model would show where the game has nothing; and not Persistent + IsFullLOD,
 		// which the game draws in full at any distance already.
-		if (!ref.alwaysPresent() || ref.isFullLod())
+		// With a save, what is there in that game (references are filtered before this).
+		if ((!options.currentState && !ref.alwaysPresent()) || ref.isFullLod())
 			return nullptr;
 		const float dx = static_cast<float>(base.bounds[3] - base.bounds[0]), dy = static_cast<float>(base.bounds[4] - base.bounds[1]),
 					dz = static_cast<float>(base.bounds[5] - base.bounds[2]);
@@ -320,7 +321,9 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		// What the game's own LOD and xLODGen show: every reference not deleted or disabled by its
 		// own flag. Enable parents are not followed, so quest-enabled structures such as the Prydwen
 		// are drawn (a static LOD tile cannot follow the save's state either way).
-		if (options.includeSwitchable ? (ref->flags & (esp::RecFlag::Deleted | esp::RecFlag::InitiallyDisabled)) != 0 : !ref->alwaysPresent())
+		if (options.currentState ? (ref->flags & esp::RecFlag::Deleted) != 0 || ref->startsDisabled
+				: options.includeSwitchable ? (ref->flags & (esp::RecFlag::Deleted | esp::RecFlag::InitiallyDisabled)) != 0
+											: !ref->alwaysPresent())
 			continue;
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {

@@ -7,6 +7,7 @@
 #include "LodSettings.h"
 #include "TerrainTile.h"
 #include "ObjectLod.h"
+#include "SaveGame.h"
 #include "esp/LoadOrder.h"
 #include "material/Material.h"
 #include "util/Files.h"
@@ -41,7 +42,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.3.1-fo4-generated";
+constexpr const char* kVersion = "0.4.0-fo4-save";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -72,7 +73,8 @@ std::vector<uint8_t> pinkDds()
 }
 
 struct Options {
-	fs::path game, plugins, iniDir, out, zip, extractList;
+	fs::path game, plugins, iniDir, out, zip, extractList, save;
+	bool noSave = false;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
 	bool noZip = false, pause = false, canary = false, canaryGenerated = false, noTerrain = false, noObjects = false, noGenerated = false;
@@ -86,6 +88,8 @@ void usage()
 		"  --game <dir>        Fallout 4 folder (default: found through the registry / Steam)\n"
 		"  --plugins <file>    plugins.txt (default: %%LOCALAPPDATA%%\\Fallout4\\plugins.txt)\n"
 		"  --ini-dir <dir>     folder of Fallout4.ini (default: Documents\\My Games\\Fallout4)\n"
+		"  --save <file.fos>   build for the quest state of this save (default: the newest one in Saves)\n"
+		"  --no-save           read no save: quest-switched objects as the plugins say\n"
 		"  --out <dir>         output folder (default: \"lodlite FO4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
@@ -387,10 +391,45 @@ int run(const Options& opt, FILE* log)
 	};
 
 	std::optional<world::WorldModel> model;  // objects: built once, for every world
+	bool currentState = false;             // its enable states are a save's
 	if (!opt.noObjects) {
 		world::BuildStats bs{};
 		model = world::build(lo, &bs);
 		say(std::format("World: {} base objects, {} static collections ({:.1f} s)", model->bases.size(), model->collections.size(), seconds()));
+		fs::path save = opt.save;
+		if (save.empty() && !opt.noSave && !paths.iniDir.empty())
+			save = fo4::newestSave(paths.iniDir / "Saves");
+		if (save.empty())
+			say(opt.noSave ? "save: not read (--no-save): quest-switched objects as the plugins say"
+						   : "save: none found: quest-switched objects as the plugins say (use --save <file.fos> to pick one)");
+		else {
+			std::string err;
+			if (auto sg = fo4::readSave(save, &err)) {
+				// The save's FormIDs are in its own load order: map them through plugin names.
+				std::unordered_map<uint32_t, uint32_t> flags;
+				size_t unmapped = 0;
+				for (const auto& [id, f] : sg->refFlags) {
+					const bool light = (id >> 24) == 0xFE;
+					const size_t index = light ? (id >> 12) & 0xFFF : id >> 24;
+					const auto& names = light ? sg->lightPlugins : sg->fullPlugins;
+					const int e = index < names.size() ? lo.find(names[index]) : -1;
+					if (e < 0) {
+						++unmapped;
+						continue;
+					}
+					const auto& entry = lo.entry(static_cast<size_t>(e));
+					const uint32_t local = light ? id & 0xFFF : id & 0xFFFFFF;
+					flags[entry.plugin.isLight() ? 0xFE000000u | (uint32_t(entry.slot) << 12) | (local & 0xFFF) : (uint32_t(entry.slot) << 24) | local] = f;
+				}
+				const size_t changed = world::applyCurrentFlags(*model, flags);
+				currentState = true;
+				say(std::format("save: {} ({}, save {}, {}): LOD follows its quest state and scrapping ({} placed objects differ from the plugins)", pathU8(save.filename()),
+					sg->player, sg->saveNumber, sg->location, changed));
+				if (unmapped || sg->unreadable)
+					std::fprintf(log, "  save: %zu changes from plugins no longer loaded, %zu unreadable\n", unmapped, sg->unreadable);
+			} else
+				say("save: " + pathU8(save) + " could not be read (" + err + "): quest-switched objects as the plugins say");
+		}
 	}
 
 	std::map<std::string, std::vector<uint8_t>> files;  // Data-relative path -> bytes
@@ -436,6 +475,7 @@ int run(const Options& opt, FILE* log)
 			fo4::ObjectLodStats st;
 			fo4::ObjectLodOptions oo;
 			oo.threads = opt.threads;
+			oo.currentState = currentState;
 			oo.autoLod.enabled = !opt.noGenerated;
 			if (opt.canary)
 				oo.diffuseOverride = kCanaryTexture;
@@ -531,6 +571,10 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.plugins = u8path(value());
 		else if (a == "--ini-dir")
 			opt.iniDir = u8path(value());
+		else if (a == "--save")
+			opt.save = u8path(value());
+		else if (a == "--no-save")
+			opt.noSave = true;
 		else if (a == "--out")
 			opt.out = u8path(value());
 		else if (a == "--zip")

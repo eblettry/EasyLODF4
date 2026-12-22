@@ -24,6 +24,11 @@ inline constexpr std::string_view kLodlitePluginName = "lodlite.esp";
 
 WorldModel build(const esp::LoadOrder& lo, BuildStats* stats = nullptr);
 
+// A saved game's current state: replaces the Disabled and Deleted record flags of the given
+// references (runtime FormIDs) and resolves enable states again, so startsDisabled then means
+// "disabled in that save". Returns how many references had their flags changed.
+size_t applyCurrentFlags(WorldModel& m, const std::unordered_map<uint32_t, uint32_t>& flagsByRef);
+
 // A TXST record's fields (EDID, TX00-TX07).
 TextureSet readTextureSet(std::span<const uint8_t> recordData);
 
