@@ -232,9 +232,8 @@ private:
 			return std::nullopt;
 		if (generated) {
 			// A LOD model made from the full model: its opaque surfaces (the material file decides:
-			// no blending, cut-outs, decals), simplified to the level's error and budget. A model
-			// that is all cut-outs (a truss bridge, gratings) keeps those, drawn as the game's LOD
-			// cut-out shapes, rather than nothing.
+			// no blending, decals; cut-outs as below), simplified to the level's error and budget.
+			// Cut-outs draw as the game's LOD cut-out shapes.
 			std::vector<nif::Mesh> cutouts;
 			std::erase_if(*meshes, [&](nif::Mesh& m) {
 				if (m.material.shader != nif::Material::Shader::Lighting)
@@ -243,13 +242,27 @@ private:
 				if (l.diffuse.empty() || l.blended || l.decal)
 					return true;
 				if (l.alphaTest) {
-					cutouts.push_back(std::move(m));
+					// Not foliage (grass tufts on cliffs, ivy, branches): simplified, it turns to sheets.
+					const std::string what = l.diffuse + "|" + lower(m.material.materialFile);
+					bool foliage = false;
+					for (const char* x : {"grass", "plant", "foliage", "leaf", "leaves", "ivy", "moss", "vine", "tree", "branch", "bush", "shrub", "fern", "weed"})
+						foliage = foliage || what.find(x) != std::string::npos;
+					if (!foliage)
+						cutouts.push_back(std::move(m));
 					return true;
 				}
 				return false;
 			});
-			if (meshes->empty())
-				*meshes = std::move(cutouts);
+			// Cut-outs that make most of the model (a truss bridge on stone abutments, a grated
+			// tower) are kept with its opaque surfaces; the odd railing or fence on a building is not.
+			size_t opaqueTris = 0, cutTris = 0;
+			for (const auto& m : *meshes)
+				opaqueTris += m.triangles.size();
+			for (const auto& m : cutouts)
+				cutTris += m.triangles.size();
+			if (cutTris >= opaqueTris)
+				for (auto& m : cutouts)
+					meshes->push_back(std::move(m));
 			*meshes = lod::simplifyModel(*meshes, generated->first, autoLod_);
 		}
 		std::vector<Part> parts;
