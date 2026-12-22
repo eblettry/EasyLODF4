@@ -1,6 +1,7 @@
 #pragma once
-// A .zip archive written in one pass (deflate, no ZIP64: under 4 GiB and 65535 entries), for
-// handing generated files to a mod manager that installs archives (Vortex). Not thread-safe.
+// A .zip archive written in one pass (deflate; ZIP64 past 4 GiB or 65535 entries, each file under
+// 4 GiB), for handing generated files to a mod manager that installs archives (Vortex). Not
+// thread-safe.
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -18,11 +19,15 @@ public:
 	void add(const std::string& name, std::span<const uint8_t> data);
 	// Writes the central directory; throws std::runtime_error when the file did not reach the disk.
 	void finish();
+	// Reads a finished archive back: every entry's local header against the central directory,
+	// and its data against its CRC. Empty when sound, else what is wrong.
+	static std::string verify(const std::filesystem::path& path);
 
 private:
 	struct Entry {
 		std::string name;
-		uint32_t crc, packed, size, offset;
+		uint32_t crc, packed, size;
+		uint64_t offset;
 		uint16_t method;
 	};
 	std::filesystem::path path_;

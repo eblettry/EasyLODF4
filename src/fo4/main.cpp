@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.9.3";
+constexpr const char* kVersion = "0.9.4";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -642,7 +642,11 @@ int run(const Options& opt, FILE* log)
 	if (zip) {
 		zip->add("EasyLODF4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
 		zip->finish();
-		say("written: " + pathU8(opt.zip) + "  <- install this in Vortex (drag it onto the Mods page)");
+		say("checking the zip...");
+		if (const std::string bad = ZipWriter::verify(opt.zip); !bad.empty())
+			say("error: the zip did not read back correctly (" + bad + "). Install the output folder instead: zip its contents yourself, or copy them into a new mod.");
+		else
+			say("written: " + pathU8(opt.zip) + "  <- install this in Vortex (drag it onto the Mods page)");
 	}
 	say(std::format("done in {:.1f} s", seconds()));
 	return 0;
