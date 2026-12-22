@@ -177,8 +177,9 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 	// Tufts spread over the patch: as many as cover its area once (more for dense grass), times
 	// the fullness asked for.
 	const float fill = std::clamp(std::sqrt(std::max(density, 1) / 20.0f), 0.5f, 1.6f);
-	const float cover = st.patchWidth * st.patchDepth / (tuftWidth * tuftWidth);
-	const int tufts = std::clamp(static_cast<int>(std::lround(cover * fill * st.fullness)), 2, 160);
+	const float depthSpan = st.topView ? st.patchWidth : st.patchDepth;
+	const float cover = st.patchWidth * depthSpan / (tuftWidth * tuftWidth);
+	const int tufts = std::clamp(static_cast<int>(std::lround(cover * fill * st.fullness)), 2, st.topView ? 600 : 160);
 	struct Tuft {
 		float x, y, cosA, sinA, scale;
 	};
@@ -190,14 +191,18 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 		const float a = rng.unit() * 6.2831853f;
 		const float scale = (1.0f + (rng.unit() * 2 - 1) * std::clamp(heightRange, 0.0f, 0.8f));
 		// stratified across the width, so the patch reads as a continuous strip
-		placed.push_back({-usable * 0.5f + usable * (i + rng.unit()) / tufts, (rng.unit() - 0.5f) * st.patchDepth, std::cos(a), std::sin(a), scale});
+		const float x = st.topView ? (rng.unit() - 0.5f) * st.patchWidth : -usable * 0.5f + usable * (i + rng.unit()) / tufts;
+		placed.push_back({x, (rng.unit() - 0.5f) * depthSpan, std::cos(a), std::sin(a), scale});
 		cardTop = std::max(cardTop, top * scale * st.heightScale);
 	}
 
 	const int W = st.width * st.supersample, H = st.height * st.supersample;
 	std::vector<float> depth(size_t(W) * H, std::numeric_limits<float>::max());
 	std::vector<std::array<uint8_t, 3>> color(size_t(W) * H);
-	auto toPx = [&](float x, float z) { return std::array<float, 2>{(x + half) / st.patchWidth * W, (cardTop - z) / cardTop * H}; };
+	auto toPx = [&](float x, float y, float z) {
+		return st.topView ? std::array<float, 2>{(x + half) / st.patchWidth * W, (half - y) / st.patchWidth * H}
+						  : std::array<float, 2>{(x + half) / st.patchWidth * W, (cardTop - z) / cardTop * H};
+	};
 
 	for (const Tuft& t : placed)
 		for (const auto& s : model) {
@@ -211,10 +216,11 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 				const auto& p = m.positions[i];
 				const float x = t.x + t.scale * (p[0] * t.cosA - p[1] * t.sinA), y = t.y + t.scale * (p[0] * t.sinA + p[1] * t.cosA),
 							z = t.scale * p[2] * st.heightScale;
-				const auto q = toPx(x, z);
-				v[i] = {q[0], q[1], y};
+				const auto q = toPx(x, y, z);
+				v[i] = {q[0], q[1], st.topView ? -z : y};  // nearer: higher (from above), or in front
 				// darker towards the ground, as the grass shades itself
-				shade[i] = 0.62f + 0.38f * std::clamp(z / cardTop, 0.0f, 1.0f);
+				// (from above, only a little: the game shades the carpet again)
+				shade[i] = st.topView ? 0.9f + 0.1f * std::clamp(z / cardTop, 0.0f, 1.0f) : 0.62f + 0.38f * std::clamp(z / cardTop, 0.0f, 1.0f);
 			}
 			for (const auto& tri : m.triangles) {
 				const auto &a = v[tri[0]], &b = v[tri[1]], &c = v[tri[2]];
@@ -252,7 +258,7 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 	// so thin blades that cover a quarter of a pixel or more survive the game's alpha test).
 	GrassCard card;
 	card.width = st.patchWidth;
-	card.height = cardTop;
+	card.height = st.topView ? st.patchWidth : cardTop;
 	card.tufts = tufts;
 	card.image.w = st.width;
 	card.image.h = st.height;
@@ -280,11 +286,36 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 				d[k] = static_cast<uint8_t>(c[k] / n + 0.5f);
 				sum[k] += d[k];
 			}
-			d[3] = static_cast<uint8_t>(std::min(255, 2 * 255 * n / (ss * ss)));
+			d[3] = static_cast<uint8_t>(std::min(255, (st.topView ? 3 : 2) * 255 * n / (ss * ss)));
 			++covered;
 		}
 	if (covered < 8)
 		return std::nullopt;
+	if (st.topView) {
+		// A carpet patch: solid out to most of its radius (the ground under the grass, in the grass's
+		// own colour, a little shaded), then ragged where blades reach further, and clear beyond.
+		std::vector<std::array<uint8_t, 3>> blades;  // the grass's own pixels, to fill the ground with
+		for (size_t i = 0; i < size_t(st.width) * st.height; ++i)
+			if (card.image.rgba[i * 4 + 3] >= 128)
+				blades.push_back({card.image.rgba[i * 4], card.image.rgba[i * 4 + 1], card.image.rgba[i * 4 + 2]});
+		Rng fillRng(seed ^ 0x9e3779b9u);
+		for (int y = 0; y < st.height; ++y)
+			for (int x = 0; x < st.width; ++x) {
+				uint8_t* d = &card.image.rgba[(size_t(y) * st.width + x) * 4];
+				const float dx = (x + 0.5f) / st.width * 2 - 1, dy = (y + 0.5f) / st.height * 2 - 1, r = std::sqrt(dx * dx + dy * dy);
+				if (r >= 1) {
+					d[3] = 0;
+				} else if (d[3] < 128 && r < 0.8f) {
+					const auto& b = blades.empty() ? std::array<uint8_t, 3>{static_cast<uint8_t>(sum[0] / covered), static_cast<uint8_t>(sum[1] / covered),
+														   static_cast<uint8_t>(sum[2] / covered)}
+												   : blades[std::min(blades.size() - 1, static_cast<size_t>(fillRng.unit() * blades.size()))];
+					for (int k = 0; k < 3; ++k)
+						d[k] = static_cast<uint8_t>(b[k] * 0.92f);
+					d[3] = 255;
+				}
+			}
+		return card;
+	}
 	// Uncovered pixels take the patch's average colour, so mips and filtering do not darken the edges.
 	for (size_t i = 0; i < size_t(st.width) * st.height; ++i)
 		if (card.image.rgba[i * 4 + 3] == 0)

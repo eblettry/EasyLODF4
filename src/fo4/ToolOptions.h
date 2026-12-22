@@ -8,7 +8,7 @@ namespace lodlite::fo4 {
 
 struct ToolOptions {
 	std::filesystem::path game, plugins, iniDir, out, zip, extractList, save;
-	bool noSave = false, noSettlements = false, noGrass = false, grassDebris = false;
+	bool noSave = false, noSettlements = false, noGrass = false, grassDebris = false, noCarpet = false;
 	float grassSpacing = 256, grassFullness = 1, grassHeight = 1;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;

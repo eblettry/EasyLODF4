@@ -36,6 +36,9 @@ struct GrassCardStyle {
 	float heightScale = 1;   // tufts drawn this much taller
 	int width = 256, height = 64;  // pixels of the card in the atlas
 	int supersample = 4;
+	// Seen from above instead of from the side: a square patchWidth x patchWidth of tufts (the
+	// carpet laid on the ground under dense grass). width and height should then be equal.
+	bool topView = false;
 };
 
 struct GrassCard {

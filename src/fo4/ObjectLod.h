@@ -29,6 +29,7 @@ struct ObjectLodStats {
 	std::map<std::string, size_t> missingMaterials;  // material file -> shapes using it
 	size_t generatedPlacements = 0;           // placed statics drawn with a generated LOD model
 	size_t builtPlacements = 0;               // objects built in settlements drawn with one
+	size_t grassCarpet = 0;                   // carpet patches laid
 	size_t grassCards = 0, grassKinds = 0;    // grass billboards placed, kinds of grass drawn
 	size_t grassDebrisKinds = 0;              // kinds left out as debris (GrassLodOptions::debris)
 	std::map<std::string, size_t> grassUnusable;  // grass model -> spots left out (missing, or nothing to draw)
@@ -60,6 +61,8 @@ struct GrassLodOptions {
 	float heightScale = 1;    // grass drawn this much taller than its models
 	bool debris = false;      // also the "grass" kinds that are rubble, rocks or planks (mostly solid models)
 	float minWeight = 0.15f;  // share of grass-growing textures under a spot below which none is placed
+	bool carpet = true;        // flat grass seen from above laid on the ground where grass is thick
+	float carpetSpacing = 256; // units between carpet patches
 	std::string diffuseOverride;  // non-empty: the cards draw this texture (canary test builds)
 	// The worldspace's terrain and texture layers (grass needs both; none: no grass).
 	const world::Terrain* terrain = nullptr;

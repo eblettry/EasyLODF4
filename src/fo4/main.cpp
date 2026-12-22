@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.7.1";
+constexpr const char* kVersion = "0.8.0";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -99,6 +99,7 @@ void usage()
 		"  --grass-fullness F  how thickly each card is filled with tufts (default 1)\n"
 		"  --grass-height F    grass drawn this much taller (default 1)\n"
 		"  --grass-debris      also rubble, rock and plank \"grass\" kinds\n"
+		"  --no-grass-carpet   no flat grass carpet on the ground under thick grass\n"
 		"  --out <dir>         output folder (default: \"EasyLODF4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
@@ -540,6 +541,8 @@ int run(const Options& opt, FILE* log)
 			oo.grass.fullness = opt.grassFullness;
 			oo.grass.heightScale = opt.grassHeight;
 			oo.grass.debris = opt.grassDebris;
+			oo.grass.carpet = !opt.noCarpet;
+			oo.grass.carpetSpacing = std::max(opt.grassSpacing, 192.0f);
 			if (opt.canaryGrass)
 				oo.grass.diffuseOverride = kCanaryTexture;
 			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
@@ -562,7 +565,8 @@ int run(const Options& opt, FILE* log)
 				if (st.builtPlacements)
 					say(std::format("  {} pieces you built in settlements drawn with generated LOD models", st.builtPlacements));
 				if (st.grassCards)
-					say(std::format("  {} grass billboards of {} kinds of grass ({} rubble/debris kinds left out)", st.grassCards, st.grassKinds, st.grassDebrisKinds));
+					say(std::format("  {} grass billboards of {} kinds of grass ({} rubble/debris kinds left out), {} grass carpet patches", st.grassCards, st.grassKinds,
+						st.grassDebrisKinds, st.grassCarpet));
 				size_t grassLeftOut = 0;
 				for (auto& [m, n] : st.grassUnusable) {
 					grassLeftOut += n;
@@ -685,6 +689,8 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.grassHeight = std::clamp(std::stof(value()), 0.5f, 4.0f);
 		else if (a == "--grass-debris")
 			opt.grassDebris = true;
+		else if (a == "--no-grass-carpet")
+			opt.noCarpet = true;
 		else if (a == "--out")
 			opt.out = u8path(value());
 		else if (a == "--zip")

@@ -29,6 +29,10 @@ constexpr int kLevels[] = {4, 8, 16, 32};
 constexpr uint32_t kFlags1 = 0x80400001;
 constexpr uint32_t kFlags2 = 0x5;
 constexpr uint32_t kTwoSided = 0x10;
+// A carpet patch is this much wider than the spacing, so neighbours overlap with ragged edges.
+constexpr float kCarpetOverlap = 2.0f;
+// ... and lies this far above the exact ground, so the coarser terrain LOD does not cover it.
+constexpr float kCarpetLift = 12.0f;
 
 using Mat3 = std::array<std::array<float, 3>, 3>;
 
@@ -530,6 +534,9 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	std::unordered_map<uint32_t, GrassKind> grassKinds;
 	std::vector<GrassSpot> grassSpots;
 	std::map<TileKey, std::vector<const GrassSpot*>> grassTiles;
+	std::vector<GrassSpot> carpetSpots;
+	std::unordered_map<uint32_t, std::array<float, 4>> carpetKinds;  // GRAS -> its carpet uv rect
+	std::map<TileKey, std::vector<const GrassSpot*>> carpetTiles;
 	const std::string grassFolder = "textures\\terrain\\" + lower(worldEditorId) + "\\objects\\";
 	if (options.grass.enabled && options.grass.terrain && options.grass.layers) {
 		// Kinds that are rubble, rocks or planks rather than grass: mostly solid (not alpha-tested)
@@ -568,13 +575,11 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			used.push_back(s.grass);
 		std::sort(used.begin(), used.end());
 		used.erase(std::unique(used.begin(), used.end()), used.end());
-		std::vector<std::optional<GrassCard>> cards(used.size());
-		GrassCardStyle style;
-		style.patchWidth = options.grass.spacing;
-		style.fullness = options.grass.fullness;
-		style.heightScale = options.grass.heightScale;
-		parallelFor(used.size(), options.threads, [&](size_t k) {
-			const world::Grass& g = model.grasses.at(used[k]);
+		// One image per kind of grass, from its model and textures.
+		auto renderKinds = [&](const std::vector<uint32_t>& kinds, const GrassCardStyle& style) {
+		std::vector<std::optional<GrassCard>> cards(kinds.size());
+		parallelFor(kinds.size(), options.threads, [&](size_t k) {
+			const world::Grass& g = model.grasses.at(kinds[k]);
 			const auto* parts = models.get(g.model);
 			if (!parts || parts->empty())
 				return;
@@ -596,8 +601,15 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 				tuft.push_back({&p.mesh, &textures[it->second], p.look.alphaTest, p.look.threshold});
 			}
 			if (!tuft.empty())
-				cards[k] = renderGrassCard(tuft, g.heightRange, g.density, used[k], style);
+				cards[k] = renderGrassCard(tuft, g.heightRange, g.density, kinds[k], style);
 		});
+		return cards;
+		};
+		GrassCardStyle style;
+		style.patchWidth = options.grass.spacing;
+		style.fullness = options.grass.fullness;
+		style.heightScale = options.grass.heightScale;
+		const auto cards = renderKinds(used, style);
 		std::vector<const Image*> images;
 		std::vector<uint32_t> drawn;
 		for (size_t k = 0; k < used.size(); ++k)
@@ -626,6 +638,51 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			grassTiles[key].push_back(&s);
 			tiles.try_emplace(key);
 			++stats.grassCards;
+		}
+
+		// The carpet: flat patches on the ground where grass grows thickly, seen from above, so dense
+		// grass reads as a continuous cover and not as cards with ground between them.
+		if (options.grass.carpet && !grassKinds.empty()) {
+			GrassLodOptions co = options.grass;
+			co.spacing = options.grass.carpetSpacing;
+			co.minWeight = std::max(options.grass.minWeight, 0.35f);
+			std::unordered_set<uint32_t> noCard = excluded;
+			for (const auto& [id, g] : model.grasses)
+				if (!grassKinds.contains(id))
+					noCard.insert(id);
+			carpetSpots = placeGrass(model, *options.grass.terrain, *options.grass.layers, tree, co, noCard);
+			std::vector<uint32_t> carpetUsed;
+			for (const auto& s : carpetSpots)
+				carpetUsed.push_back(s.grass);
+			std::sort(carpetUsed.begin(), carpetUsed.end());
+			carpetUsed.erase(std::unique(carpetUsed.begin(), carpetUsed.end()), carpetUsed.end());
+			GrassCardStyle top;
+			top.topView = true;
+			top.patchWidth = co.spacing * kCarpetOverlap;
+			top.width = top.height = 128;
+			top.fullness = options.grass.fullness;
+			top.heightScale = options.grass.heightScale;
+			const auto tops = renderKinds(carpetUsed, top);
+			std::vector<const Image*> images;
+			for (const auto& t : tops)
+				if (t)
+					images.push_back(&t->image);
+			if (!images.empty()) {
+				const GrassAtlas atlas = packGrassAtlas(images);
+				for (size_t k = 0, d = 0; k < carpetUsed.size(); ++k)
+					if (tops[k])
+						carpetKinds[carpetUsed[k]] = atlas.uv[d++];
+				out[grassFolder + "easylodf4_grass_carpet.dds"] = writeDdsBc3(atlas.image, 128);
+			}
+			for (const auto& s : carpetSpots) {
+				if (!carpetKinds.contains(s.grass))
+					continue;
+				const auto chunk = tree.chunkOf(s.cell, 4);
+				const TileKey key{4, chunk[0], chunk[1]};
+				carpetTiles[key].push_back(&s);
+				tiles.try_emplace(key);
+				++stats.grassCarpet;
+			}
 		}
 	}
 	std::vector<std::pair<TileKey, std::vector<Placed>*>> work;
@@ -695,11 +752,16 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 						triangles += s.triangles.size();
 						shapes.push_back(std::move(s));
 					}
-		// grass last: two crossed two-sided cards a spot, lit as the ground (normals up)
-		if (auto g = grassTiles.find(key); g != grassTiles.end()) {
+		// grass last: two crossed cards a spot, lit as the ground (normals up). Each card is two
+		// single-sided faces back to back: a two-sided face would turn its normal down when seen
+		// from behind and draw black.
+		if (grassTiles.contains(key) || carpetTiles.contains(key)) {
 			std::vector<nif::LodShape> grass;
-			for (const GrassSpot* spot : g->second) {
-				if (grass.empty() || !nif::shapeHasRoom(grass.back(), 8, 4)) {
+			static const std::vector<const GrassSpot*> kNone;
+			const auto gt = grassTiles.find(key);
+			const auto& cardSpots = gt != grassTiles.end() ? gt->second : kNone;
+			for (const GrassSpot* spot : cardSpots) {
+				if (grass.empty() || !nif::shapeHasRoom(grass.back(), 8, 8)) {
 					nif::LodShape s;
 					s.name = "obj-at";
 					s.diffuse = !options.diffuseOverride.empty() ? options.diffuseOverride
@@ -709,7 +771,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					s.alphaTest = true;
 					s.alphaThreshold = 128;
 					s.flags1 = kFlags1;
-					s.flags2 = kFlags2 | kTwoSided;
+					s.flags2 = kFlags2;
 					s.clampMode = 0;  // an atlas
 					grass.push_back(std::move(s));
 				}
@@ -737,10 +799,61 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 						s.normals.push_back({0, 0, 1});
 					s.triangles.push_back({b, b + 1, b + 2});
 					s.triangles.push_back({b, b + 2, b + 3});
-					s.segments.push_back(segment);
-					s.segments.push_back(segment);
+					s.triangles.push_back({b, b + 2, b + 1});
+					s.triangles.push_back({b, b + 3, b + 2});
+					for (int t = 0; t < 4; ++t)
+						s.segments.push_back(segment);
 				}
 			}
+			// the carpet: a patch of 3 x 3 vertices following the ground, a little above it
+			if (auto cp = carpetTiles.find(key); cp != carpetTiles.end())
+				for (const GrassSpot* spot : cp->second) {
+					if (grass.empty() || !nif::shapeHasRoom(grass.back(), 9, 8)) {
+						nif::LodShape s;
+						s.name = "obj-at";
+						s.diffuse = !options.diffuseOverride.empty() ? options.diffuseOverride
+							: !options.grass.diffuseOverride.empty() ? options.grass.diffuseOverride
+																	 : grassFolder + "easylodf4_grass_carpet.dds";
+						s.normal = grassFolder + "easylodf4_grass_n.dds";
+						s.alphaTest = true;
+						s.alphaThreshold = 128;
+						s.flags1 = kFlags1;
+						s.flags2 = kFlags2;
+						s.clampMode = 0;
+						grass.push_back(std::move(s));
+					}
+					nif::LodShape& s = grass.back();
+					if (s.diffuse.ends_with("_grass.dds") && options.diffuseOverride.empty() && options.grass.diffuseOverride.empty()) {
+						// cards and carpet use different sheets: start a carpet shape
+						nif::LodShape c = s;
+						c.positions.clear(), c.uvs.clear(), c.normals.clear(), c.triangles.clear(), c.segments.clear();
+						c.diffuse = grassFolder + "easylodf4_grass_carpet.dds";
+						grass.push_back(std::move(c));
+					}
+					nif::LodShape& sh = grass.back();
+					const auto& uv = carpetKinds.at(spot->grass);
+					const float half = options.grass.carpetSpacing * kCarpetOverlap * 0.5f;
+					const float ca = std::cos(spot->yaw), sa = std::sin(spot->yaw);
+					const uint8_t segment = static_cast<uint8_t>(std::clamp(spot->cell[0] - key.x, 0, 3) * 4 + std::clamp(spot->cell[1] - key.y, 0, 3));
+					const uint32_t b = static_cast<uint32_t>(sh.positions.size());
+					for (int j = 0; j < 3; ++j)
+						for (int i = 0; i < 3; ++i) {
+							const float u = (i - 1) * half, v = (j - 1) * half;
+							const float wx = spot->pos[0] + u * ca - v * sa, wy = spot->pos[1] + u * sa + v * ca;
+							const float z = options.grass.terrain->height(wx, wy).value_or(spot->pos[2]) + kCarpetLift;
+							sh.positions.push_back({wx, wy, z});
+							sh.uvs.push_back({uv[0] + (uv[2] - uv[0]) * i * 0.5f, uv[3] + (uv[1] - uv[3]) * j * 0.5f});
+							sh.normals.push_back({0, 0, 1});
+						}
+					for (int j = 0; j < 2; ++j)
+						for (int i = 0; i < 2; ++i) {
+							const uint32_t a = b + j * 3 + i;
+							sh.triangles.push_back({a, a + 1, a + 4});
+							sh.triangles.push_back({a, a + 4, a + 3});
+							sh.segments.push_back(segment);
+							sh.segments.push_back(segment);
+						}
+				}
 			for (auto& s : grass) {
 				triangles += s.triangles.size();
 				shapes.push_back(std::move(s));
