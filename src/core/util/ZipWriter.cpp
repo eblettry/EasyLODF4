@@ -26,7 +26,14 @@ void ZipWriter::add(const std::string& name, std::span<const uint8_t> data)
 {
 	if (data.size() >= std::numeric_limits<uint32_t>::max())
 		throw std::runtime_error("file too large for the zip: " + name);
-	Entry e{name, static_cast<uint32_t>(crc32(0, data.data(), static_cast<uInt>(data.size()))), 0, static_cast<uint32_t>(data.size()), 0, kDeflate};
+	// Its folders first, each once, as entries of their own (Windows zip tools write them; some
+	// extractors stumble without them).
+	for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
+		std::string folder = name.substr(0, slash + 1);
+		if (folders_.insert(folder).second)
+			writeLocal({std::move(folder), 0, 0, 0, 0, kStored, 0x10}, {});
+	}
+	Entry e{name, static_cast<uint32_t>(crc32(0, data.data(), static_cast<uInt>(data.size()))), 0, static_cast<uint32_t>(data.size()), 0, kDeflate, 0x20};
 
 	// Raw deflate (no zlib header), as zip stores it; kept stored when it does not shrink.
 	std::vector<uint8_t> packed(compressBound(static_cast<uLong>(data.size())) + 64);
@@ -48,7 +55,13 @@ void ZipWriter::add(const std::string& name, std::span<const uint8_t> data)
 		body = data;
 	}
 	e.packed = static_cast<uint32_t>(body.size());
+	writeLocal(std::move(e), body);
+}
+
+void ZipWriter::writeLocal(Entry e, std::span<const uint8_t> body)
+{
 	e.offset = offset_;
+	const std::string& name = e.name;
 
 	std::vector<uint8_t> h;
 	put<uint32_t>(h, 0x04034b50);
@@ -90,7 +103,7 @@ void ZipWriter::finish()
 		put<uint16_t>(c, 0);             // comment
 		put<uint16_t>(c, 0);             // disk
 		put<uint16_t>(c, 0);             // internal attributes
-		put<uint32_t>(c, 0);             // external attributes
+		put<uint32_t>(c, e.attributes);  // external attributes
 		put<uint32_t>(c, far ? k32 : static_cast<uint32_t>(e.offset));
 		c.insert(c.end(), e.name.begin(), e.name.end());
 		if (far) {

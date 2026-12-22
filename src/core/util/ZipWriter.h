@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -29,11 +30,14 @@ private:
 		uint32_t crc, packed, size;
 		uint64_t offset;
 		uint16_t method;
+		uint32_t attributes;  // Windows: 0x10 folder, 0x20 file (archive), as 7-Zip and Explorer write them
 	};
+	void writeLocal(Entry e, std::span<const uint8_t> body);
 	std::filesystem::path path_;
 	std::ofstream out_;
 	std::vector<Entry> entries_;
 	uint64_t offset_ = 0;
+	std::set<std::string> folders_;
 };
 
 }
