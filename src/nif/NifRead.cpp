@@ -141,7 +141,7 @@ namespace {
 			std::string n = shader->name.get();
 			for (auto& c : n)
 				c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-			if (n.size() > 5 && (n.ends_with(".bgsm") || n.ends_with(".bgem")))
+			if (n.size() > 5 && (n.compare(n.size() - 5, 5, ".bgsm") == 0 || n.compare(n.size() - 5, 5, ".bgem") == 0))
 				m.materialFile = n;
 		}
 		if (auto* ls = dynamic_cast<BSLightingShaderProperty*>(shader)) {
@@ -241,7 +241,7 @@ namespace {
 // nifly keeps a BSSubIndexTriShape's Fallout 4 segmentation protected; a pointer to the member
 // through a derived class reaches it without a cast.
 struct ObjectSegmentationAccess : BSSubIndexTriShape {
-	static constexpr auto member = &ObjectSegmentationAccess::segmentation;
+	static BSSITSSegmentation& of(BSSubIndexTriShape& s) { return s.*(&ObjectSegmentationAccess::segmentation); }
 };
 }
 
@@ -309,7 +309,7 @@ std::vector<uint8_t> writeObjectLod(const std::vector<LodShape>& shapes, const s
 			for (uint32_t k = 0; k < segmentCount; ++k)
 				inf.segs.push_back({static_cast<int>(k), {}});
 			shape->SetSegmentation(inf, parts);
-			for (auto& seg : ((*shape).*ObjectSegmentationAccess::member).segments)
+			for (auto& seg : ObjectSegmentationAccess::of(*shape).segments)
 				if (seg.numPrimitives == 0)
 					seg.startIndex = 0;
 		} else

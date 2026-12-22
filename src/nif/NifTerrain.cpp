@@ -32,7 +32,7 @@ namespace {
 	// nifly keeps a BSSubIndexTriShape's Fallout 4 segmentation protected; a pointer to the member
 	// through a derived class reaches it without a cast.
 	struct SegmentationAccess : BSSubIndexTriShape {
-		static constexpr auto member = &SegmentationAccess::segmentation;
+		static BSSITSSegmentation& of(BSSubIndexTriShape& s) { return s.*(&SegmentationAccess::segmentation); }
 	};
 
 	std::vector<uint32_t> identity(size_t n)
@@ -119,7 +119,7 @@ std::vector<uint8_t> writeTerrainLod(const TerrainLod& tile)
 			std::vector<int> parts(w.segments.begin(), w.segments.end());
 			sits->SetSegmentation(inf, parts);
 			// An empty segment starts at index 0 in the game's own tiles (nifly: where the next one starts).
-			for (auto& seg : ((*sits).*SegmentationAccess::member).segments)
+			for (auto& seg : SegmentationAccess::of(*sits).segments)
 				if (seg.numPrimitives == 0)
 					seg.startIndex = 0;
 			shape = std::move(sits);
