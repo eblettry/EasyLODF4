@@ -102,7 +102,7 @@ If Fallout 4 is not found (GOG, Game Pass, other drive), run it from a command p
 
 Uninstall: disable or remove the mod in Vortex. Nothing else was changed.
 
-Reporting a problem: open an issue at https://github.com/eblettry/lodlite-fo4/issues with
+Reporting a problem: open an issue at https://github.com/eblettry/EasyLODF4/issues with
   "EasyLODF4 Output.log" (next to the program) attached, and a screenshot if it is visual.
 
 Credits
