@@ -30,6 +30,7 @@ struct ObjectLodStats {
 	size_t generatedPlacements = 0;           // placed statics drawn with a generated LOD model
 	size_t builtPlacements = 0;               // objects built in settlements drawn with one
 	size_t grassCarpet = 0;                   // carpet patches laid
+	size_t upgradedPlacements = 0;            // objects with their own LOD models drawn with generated ones nearby
 	size_t atlasTextures = 0, atlasPages = 0, atlasUnreadable = 0;  // the texture sheet
 	uint64_t atlasBytes = 0;
 	size_t grassCards = 0, grassKinds = 0;    // grass billboards placed, kinds of grass drawn
@@ -51,7 +52,34 @@ inline lod::AutoLodConfig fo4AutoLodDefaults()
 		{3000, {800, 400, 200, 120}},
 		{8000, {1600, 800, 400, 200}},
 	}};
+	// Keep the texture mapping (seams, UV stretch) when simplifying.
+	c.keepUvs = true;
+	c.uvWeight = 2.0f;
+	c.normalWeight = 0.4f;
 	return c;
+}
+
+// The window's "large object detail": 0 normal, 1 high, 2 ultra, 3 maximum. More triangles and
+// less error for generated models; ultra and maximum also replace the game's own LOD models of
+// large objects at the nearest levels.
+struct LodDetail {
+	float triangles, error;
+	int upgradeLevels;
+	float upgradeMinSize;
+};
+inline LodDetail lodDetail(int step)
+{
+	constexpr LodDetail kSteps[] = {{1, 1, 0, 0}, {2, 0.7f, 0, 0}, {3.5f, 0.55f, 1, 4096}, {6, 0.4f, 2, 2048}};
+	return kSteps[step < 0 ? 0 : step > 3 ? 3 : step];
+}
+inline void applyLodDetail(lod::AutoLodConfig& c, int step)
+{
+	const LodDetail d = lodDetail(step);
+	for (auto& b : c.budgets)
+		for (auto& t : b.triangles)
+			t = static_cast<uint32_t>(t * d.triangles);
+	for (auto& e : c.maxError)
+		e *= d.error;
 }
 
 // Grass billboards in the level-4 tiles: where the landscape textures grow grass (LTEX GNAM, GRAS
@@ -90,6 +118,10 @@ struct ObjectLodOptions {
 	// LOD models made from the full models of large statics no mod gives one (lod/AutoLod). The
 	// Fallout 4 defaults are stricter than lodlite's Skyrim ones: its worldspace is densely built.
 	lod::AutoLodConfig autoLod = fo4AutoLodDefaults();
+	// Objects with their own LOD models at least this big (bounds diagonal x scale) get generated
+	// models instead at the first upgradeLevels levels (0: never).
+	int upgradeLevels = 0;
+	float upgradeMinSize = 4096;
 	GrassLodOptions grass;
 	// The texture sheet: largest slot a texture gets (0: no sheet, every texture its own).
 	uint32_t atlasTile = 512;

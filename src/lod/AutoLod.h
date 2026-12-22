@@ -42,6 +42,11 @@ struct AutoLodConfig {
 		{8000, {2500, 1500, 650, 200}},
 	}};
 	uint32_t triangleBudget(int levelIdx, float size) const;
+	// Keep the texture mapping: no collapse across UV or normal seams, UV and normal changes count
+	// as error (simplifyMeshKeepingUvs), and no clustering fallback. Off: lodlite's Skyrim
+	// behaviour (permissive collapses, clustering when stalled).
+	bool keepUvs = false;
+	float uvWeight = 0.5f, normalWeight = 0.1f;
 
 	uint64_t key() const;  // for input hashes: a change rebuilds the chunks that use generated models
 };

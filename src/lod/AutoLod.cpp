@@ -83,6 +83,8 @@ uint64_t AutoLodConfig::key() const
 	h.add(enabled).add(3);  // generator version (bump when simplifyModel changes); 3: area-weighted per-shape budgets, permissive + sloppy fallback, no refraction shapes; 2: budget by size class
 	for (int i = 0; i < 4; ++i)
 		h.add(minSize[i]).add(maxError[i]);
+	if (keepUvs)
+		h.add(uint32_t(0x55565301)).add(uvWeight).add(normalWeight);
 	for (auto& b : budgets) {
 		h.add(b.maxSize);
 		for (uint32_t t : b.triangles)
@@ -156,7 +158,9 @@ std::vector<nif::Mesh> simplifyModel(const std::vector<nif::Mesh>& full, int lev
 		std::vector<nif::Mesh> out;
 		out.reserve(parts.size());
 		for (const auto& p : parts) {
-			auto s = buildMeshFromSimplified(*p.mesh, simplifyMeshForLod(p.mesh->positions, p.mesh->triangles, 0, baseError, false));
+			auto s = buildMeshFromSimplified(*p.mesh, cfg.keepUvs ? simplifyMeshKeepingUvs(p.mesh->positions, p.mesh->uvs, p.mesh->normals, p.mesh->triangles, 0,
+															 baseError, cfg.uvWeight, cfg.normalWeight, true)
+														   : simplifyMeshForLod(p.mesh->positions, p.mesh->triangles, 0, baseError, false));
 			if (!s.triangles.empty())
 				out.push_back(std::move(s));
 		}
@@ -189,7 +193,9 @@ std::vector<nif::Mesh> simplifyModel(const std::vector<nif::Mesh>& full, int lev
 		for (const auto& p : kept) {
 			const double share = keptArea > 0.0 ? (p.area / keptArea) : (1.0 / static_cast<double>(kept.size()));
 			const size_t target = std::min(p.mesh->triangles.size(), std::max<size_t>(12, static_cast<size_t>(std::lround(passBudget * share))));
-			auto s = buildMeshFromSimplified(*p.mesh, simplifyMeshForLod(p.mesh->positions, p.mesh->triangles, target, err, sloppy));
+			auto s = buildMeshFromSimplified(*p.mesh, cfg.keepUvs ? simplifyMeshKeepingUvs(p.mesh->positions, p.mesh->uvs, p.mesh->normals, p.mesh->triangles,
+															 target, err, cfg.uvWeight, cfg.normalWeight, true)
+														   : simplifyMeshForLod(p.mesh->positions, p.mesh->triangles, target, err, sloppy));
 			if (s.triangles.empty())
 				continue;
 			tris += s.triangles.size();

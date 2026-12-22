@@ -24,4 +24,12 @@ SimplifiedMesh simplifyMesh(const std::vector<std::array<float, 3>>& positions, 
 SimplifiedMesh simplifyMeshForLod(const std::vector<std::array<float, 3>>& positions, const std::vector<std::array<uint32_t, 3>>& triangles,
 	size_t targetTriangles, float error, bool allowSloppy);
 
+// Target-budget simplification that keeps the texture mapping: UV and normal splits stay split
+// (no collapse across a seam), and UV and normal changes count towards the error with these
+// weights (per unit of UV, per unit of normal, against position error relative to the mesh's
+// size), so collapses that would stretch the texture lose to ones that do not. Never clusters.
+SimplifiedMesh simplifyMeshKeepingUvs(const std::vector<std::array<float, 3>>& positions, const std::vector<std::array<float, 2>>& uvs,
+	const std::vector<std::array<float, 3>>& normals, const std::vector<std::array<uint32_t, 3>>& triangles, size_t targetTriangles, float error,
+	float uvWeight, float normalWeight, bool permissive = false);
+
 }

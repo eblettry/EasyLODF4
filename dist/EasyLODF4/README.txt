@@ -15,6 +15,13 @@ How to use it (NEW in 0.7)
   sharper) or 1024; Off gives each object its own full-size textures, as before. Textures that
   repeat across a model (walls, cliffs) keep their own texture either way.
 
+  Large object detail (NEW in 0.9.1): how much of a large object's shape the generated LOD
+  keeps. Normal, High (default), Ultra or Maximum. Ultra also rebuilds the nearest LOD of big
+  objects that come with the game's own (often crude) LOD models - skyscrapers, the Prydwen,
+  large rocks - from their full models; Maximum does it for the two nearest levels and smaller
+  objects too. Higher steps make bigger files and cost frame rate in the distance.
+  Generated LOD also keeps textures sharp now: simplifying no longer smears them.
+
   Grass sliders:
     Density    how close together the grass cards are (Normal: one every 256 units).
     Thickness  how many tufts each card is filled with (for thick grass mods, go higher).

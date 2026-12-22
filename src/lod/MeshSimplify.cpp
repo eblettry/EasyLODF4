@@ -74,4 +74,30 @@ SimplifiedMesh simplifyMeshForLod(const std::vector<std::array<float, 3>>& posit
 	return compactResult(positions.size(), indices);
 }
 
+SimplifiedMesh simplifyMeshKeepingUvs(const std::vector<std::array<float, 3>>& positions, const std::vector<std::array<float, 2>>& uvs,
+	const std::vector<std::array<float, 3>>& normals, const std::vector<std::array<uint32_t, 3>>& triangles, size_t targetTriangles, float error,
+	float uvWeight, float normalWeight, bool permissive)
+{
+	if (positions.empty() || triangles.empty())
+		return {};
+	std::vector<unsigned> indices;
+	indices.reserve(triangles.size() * 3);
+	for (const auto& t : triangles)
+		indices.insert(indices.end(), t.begin(), t.end());
+	const bool hasUv = uvs.size() == positions.size(), hasNormal = normals.size() == positions.size();
+	std::vector<float> attributes(positions.size() * 5, 0.0f);
+	for (size_t i = 0; i < positions.size(); ++i) {
+		if (hasUv)
+			attributes[i * 5] = uvs[i][0], attributes[i * 5 + 1] = uvs[i][1];
+		if (hasNormal)
+			attributes[i * 5 + 2] = normals[i][0], attributes[i * 5 + 3] = normals[i][1], attributes[i * 5 + 4] = normals[i][2];
+	}
+	const float weights[5] = {hasUv ? uvWeight : 0, hasUv ? uvWeight : 0, hasNormal ? normalWeight : 0, hasNormal ? normalWeight : 0, hasNormal ? normalWeight : 0};
+	const size_t targetIndices = targetTriangles > 0 ? std::min(indices.size(), targetTriangles * 3) : 0;
+	indices.resize(meshopt_simplifyWithAttributes(indices.data(), indices.data(), indices.size(), positions.front().data(), positions.size(),
+		sizeof(float) * 3, attributes.data(), sizeof(float) * 5, weights, 5, nullptr, targetIndices, error,
+		meshopt_SimplifyErrorAbsolute | (permissive ? meshopt_SimplifyPermissive : 0), nullptr));
+	return compactResult(positions.size(), indices);
+}
+
 }

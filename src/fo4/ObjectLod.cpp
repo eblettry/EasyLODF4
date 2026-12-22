@@ -9,6 +9,7 @@
 #include "util/Parallel.h"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cmath>
 #include <format>
@@ -446,9 +447,30 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	// big enough for (the editor's bounds x scale), named so Models builds them from the full model.
 	const lod::AutoLodConfig& autoLod = options.autoLod;
 	std::map<std::pair<const world::BaseObject*, unsigned>, std::array<std::string, 4>> generatedSets;
+	auto sizeOf = [](const world::BaseObject& base, float scale) {
+		const float dx = static_cast<float>(base.bounds[3] - base.bounds[0]), dy = static_cast<float>(base.bounds[4] - base.bounds[1]),
+					dz = static_cast<float>(base.bounds[5] - base.bounds[2]);
+		return std::sqrt(dx * dx + dy * dy + dz * dz) * scale;
+	};
 	auto lodModels = [&](const world::BaseObject& base, float scale, const world::Placement& ref) -> const std::array<std::string, 4>* {
-		if (base.hasLodModel())
-			return &base.lod;
+		if (base.hasLodModel()) {
+			// Higher detail: the near levels of large objects made from their full models, which
+			// keep far more of their shape and texture than the game's own LOD models there.
+			if (!options.upgradeLevels || base.model.empty() || !autoLod.enabled || sizeOf(base, scale) < options.upgradeMinSize)
+				return &base.lod;
+			auto [it, added] = generatedSets.try_emplace({&base, 0x100u | options.upgradeLevels});
+			if (added) {
+				it->second = base.lod;
+				std::string full = vfs::normalizePath(base.model);
+				if (!full.starts_with("meshes\\"))
+					full = "meshes\\" + full;
+				for (int l = 0; l < std::min(options.upgradeLevels, 4); ++l)
+					if (!base.lod[l].empty() && tree.hasLevel(4 << l))
+						it->second[l] = lod::autoLodPath(full, l);
+			}
+			++stats.upgradedPlacements;
+			return &it->second;
+		}
 		// Built in a settlement: walls, floors, roofs... are small pieces that only make a
 		// building together, so they have their own (smaller) sizes.
 		const bool built = ref.built;
@@ -460,9 +482,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		// With a save, what is there in that game (references are filtered before this).
 		if ((!options.currentState && !ref.alwaysPresent()) || ref.isFullLod())
 			return nullptr;
-		const float dx = static_cast<float>(base.bounds[3] - base.bounds[0]), dy = static_cast<float>(base.bounds[4] - base.bounds[1]),
-					dz = static_cast<float>(base.bounds[5] - base.bounds[2]);
-		const float size = std::sqrt(dx * dx + dy * dy + dz * dz) * scale;
+		const float size = sizeOf(base, scale);
 		unsigned mask = 0;
 		for (int l = 0; l < 4; ++l)
 			if (size >= (built ? options.builtMinSize[l] : autoLod.minSize[l]) && tree.hasLevel(4 << l))
@@ -731,7 +751,15 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		std::map<Look, std::vector<nif::LodShape>> byLook;
 		for (const Placed& p : *work[w].second) {
 			const auto* parts = models.get(*p.model);
-			const bool generated = p.model->starts_with("meshes\\lodlite\\auto\\");
+			bool generated = p.model->starts_with("meshes\\lodlite\\auto\\");
+			if ((!parts || parts->empty()) && generated && p.instance->base->hasLodModel()) {
+				// a generated model in place of the object's own that came out empty: its own
+				const int levelIdx = std::clamp(std::countr_zero(static_cast<unsigned>(key.level)) - 2, 0, 3);
+				if (const auto& own = p.instance->base->lod[levelIdx]; !own.empty()) {
+					parts = models.get(own);
+					generated = false;
+				}
+			}
 			if (!parts) {
 				std::lock_guard lock(statsMutex);
 				++stats.missingModels[*p.model];

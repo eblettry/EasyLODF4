@@ -47,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.9.0";
+constexpr const char* kVersion = "0.9.1";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -100,6 +100,8 @@ void usage()
 		"  --grass-height F    grass drawn this much taller (default 1)\n"
 		"  --grass-debris      also rubble, rock and plank \"grass\" kinds\n"
 		"  --no-grass-carpet   no flat grass carpet on the ground under thick grass\n"
+		"  --detail N          large object detail: 0 normal, 1 high (default), 2 ultra, 3 maximum\n"
+		"                      (ultra and maximum also rebuild the game's own LOD of large objects)\n"
 		"  --atlas-tile N      object texture sheet: largest size a texture is kept at (256, 512, 1024;\n"
 		"                      default 512; 0: no sheet, each object its own full textures)\n"
 		"  --out <dir>         output folder (default: \"EasyLODF4 Output\" next to the program)\n"
@@ -545,6 +547,9 @@ int run(const Options& opt, FILE* log)
 			oo.grass.debris = opt.grassDebris;
 			oo.grass.carpet = !opt.noCarpet;
 			oo.atlasTile = opt.atlasTile;
+			fo4::applyLodDetail(oo.autoLod, opt.lodDetail);
+			oo.upgradeLevels = fo4::lodDetail(opt.lodDetail).upgradeLevels;
+			oo.upgradeMinSize = fo4::lodDetail(opt.lodDetail).upgradeMinSize;
 			oo.grass.carpetSpacing = std::max(opt.grassSpacing, 192.0f);
 			if (opt.canaryGrass)
 				oo.grass.diffuseOverride = kCanaryTexture;
@@ -567,6 +572,8 @@ int run(const Options& opt, FILE* log)
 					std::fprintf(log, "    missing material %s (%zu shapes use their own textures instead)\n", m.c_str(), n);
 				if (st.builtPlacements)
 					say(std::format("  {} pieces you built in settlements drawn with generated LOD models", st.builtPlacements));
+				if (st.upgradedPlacements)
+					say(std::format("  {} large objects drawn with models made from their full models nearby (instead of their own LOD models)", st.upgradedPlacements));
 				if (st.atlasPages)
 					say(std::format("  texture sheet: {} textures on {} pages ({} MB; up to {} pixels each){}", st.atlasTextures, st.atlasPages,
 						(st.atlasBytes + 524288) / 1048576, opt.atlasTile, st.atlasUnreadable ? std::format(", {} unreadable textures kept their own", st.atlasUnreadable) : ""));
@@ -697,6 +704,8 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.grassDebris = true;
 		else if (a == "--no-grass-carpet")
 			opt.noCarpet = true;
+		else if (a == "--detail")
+			opt.lodDetail = std::clamp(std::stoi(value()), 0, 3);
 		else if (a == "--atlas-tile")
 			opt.atlasTile = static_cast<uint32_t>(std::clamp(std::stoi(value()), 0, 2048));
 		else if (a == "--out")
