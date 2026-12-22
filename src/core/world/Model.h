@@ -48,6 +48,7 @@ struct BaseObject {
 	// after the original, so the LOD lookup falls back to these names.
 	std::vector<std::string> earlierModels;
 	std::array<std::string, 4> lod;  // STAT MNAM: LOD models for levels 4, 8, 16, 32
+	std::array<int16_t, 6> bounds{};  // OBND: x1 y1 z1 x2 y2 z2, model units (as the editor measured the model)
 	// STAT DNAM: directional material (MATO) the engine projects onto upward faces (snow, ash, moss).
 	uint32_t material = 0;
 	// MODL's MODS: texture sets the game puts on some of the model's shapes.

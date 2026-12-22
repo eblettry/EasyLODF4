@@ -265,6 +265,9 @@ namespace {
 						b.editorId = zstr(f);
 					else if (t == sig("MODL"))
 						b.model = zstr(f);
+					else if (t == sig("OBND") && f.size() >= 12)
+						for (size_t k = 0; k < 6; ++k)
+							b.bounds[k] = rd<int16_t>(f, k * 2);
 					else if (t == sig("MNAM") && *kind == BaseKind::Static && f.size() >= 4 * 260)
 						for (size_t l = 0; l < 4; ++l)
 							b.lod[l] = zstr(f.subspan(l * 260, 260));

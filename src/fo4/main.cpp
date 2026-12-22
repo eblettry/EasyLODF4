@@ -41,7 +41,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.2.1-fo4-objects";
+constexpr const char* kVersion = "0.2.2-fo4-objects";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -236,9 +236,17 @@ int extract(const vfs::GameData& data, const Options& opt, const std::function<v
 	std::vector<std::string> queue;
 	std::set<std::string> seen;
 	std::vector<std::string> missing;
+	// "#no-textures" in the list: textures the listed files use are named in the report, not copied
+	// (full-size textures of full models would make the zip too large to upload).
+	bool copyTextures = true;
+	std::string texturesNamed;
 	auto want = [&](const std::string& path, bool listed) {
 		if (path.empty() || !seen.insert(path).second)
 			return;
+		if (!copyTextures && !listed && path.ends_with(".dds")) {
+			texturesNamed += path + "\t" + (data.stamp(path) ? data.origin(path) : std::string("(not installed)")) + "\n";
+			return;
+		}
 		if (!data.stamp(path)) {
 			if (listed)
 				missing.push_back(path);
@@ -251,6 +259,8 @@ int extract(const vfs::GameData& data, const Options& opt, const std::function<v
 		while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
 			line.pop_back();
 		const size_t start = line.find_first_not_of(" \t");
+		if (start != std::string::npos && line.compare(start, 12, "#no-textures") == 0)
+			copyTextures = false;
 		if (start == std::string::npos || line[start] == '#')
 			continue;
 		std::string p = line.substr(start);
@@ -292,6 +302,8 @@ int extract(const vfs::GameData& data, const Options& opt, const std::function<v
 	}
 	// A referenced file that is not installed is worth knowing too, but only the listed ones are errors.
 	std::string report = "lodlite_fo4 " + std::string(kVersion) + " extract\n\nfile\tfrom\n" + manifest;
+	if (!texturesNamed.empty())
+		report += "\ntextures used, not copied (#no-textures)\n" + texturesNamed;
 	if (!missing.empty()) {
 		report += "\nnot found:\n";
 		for (auto& m : missing)
