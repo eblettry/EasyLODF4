@@ -5,8 +5,18 @@
   "dependencies": [
     "zlib",
     "lz4",
-    "nifly",
-    "directxtex",
-    "nlohmann-json"
-  ]
+    "nifly"
+  ],
+  "default-features": [
+    "full"
+  ],
+  "features": {
+    "full": {
+      "description": "lodlite_cli and the Skyrim tools (EasyLODF4 alone needs none of this)",
+      "dependencies": [
+        "directxtex",
+        "nlohmann-json"
+      ]
+    }
+  }
 }

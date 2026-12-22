@@ -1,0 +1,93 @@
+# Builds EasyLODF4.exe with Visual Studio from this repository's source, on GitHub's Windows
+# machines. Every push to main and every pull request builds it (the zip is kept as a workflow
+# artifact); a tag easylodf4-v<version> also publishes a GitHub release with the zip and a
+# build provenance attestation, so anyone can check the exe was built from this source:
+#   gh attestation verify EasyLODF4.exe --repo eblettry/lodlite-fo4
+name: EasyLODF4
+
+on:
+  push:
+    branches: [main]
+    tags: ['easylodf4-v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write       # the release
+  id-token: write       # the attestation
+  attestations: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-static-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON `
+            -DEASYLODF4_ONLY=ON
+
+      - name: Build
+        run: cmake --build build --target lodlite_fo4
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $pkg = "package\EasyLODF4"
+          New-Item -ItemType Directory -Force $pkg | Out-Null
+          Copy-Item build\EasyLODF4.exe $pkg
+          Copy-Item dist\EasyLODF4\* $pkg
+          Copy-Item LICENSE "$pkg\LICENSE.txt"
+          Compress-Archive -Path $pkg -DestinationPath EasyLODF4.zip -Force
+          (Get-FileHash build\EasyLODF4.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii EasyLODF4.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EasyLODF4
+          path: |
+            EasyLODF4.zip
+            EasyLODF4.exe.sha256
+
+      - name: Attest
+        if: startsWith(github.ref, 'refs/tags/easylodf4-v')
+        uses: actions/attest-build-provenance@v1
+        with:
+          subject-path: |
+            build/EasyLODF4.exe
+            EasyLODF4.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/easylodf4-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: EasyLODF4 ${{ github.ref_name }}
+          prerelease: true
+          files: |
+            EasyLODF4.zip
+            EasyLODF4.exe.sha256
+          body: |
+            EasyLODF4: Fallout 4 terrain, object, settlement and grass LOD from your own load order
+            (the Fallout 4 version of EasyLod / lodlite by YoucefNabil). Experimental.
+
+            Unzip EasyLODF4.zip anywhere outside the game folder, run EasyLODF4.exe, press Build LOD,
+            and install the zip it makes as a mod (Vortex or MO2). See README.txt in the zip.
+
+            Built by GitHub Actions from this tag's source; verify with
+            `gh attestation verify EasyLODF4.exe --repo ${{ github.repository }}`.

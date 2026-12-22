@@ -3,14 +3,24 @@ project(LodLite VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+# EASYLODF4_ONLY: only the Fallout 4 tool (lodlite_fo4 -> EasyLODF4.exe), with the static C++
+# runtime (no redistributable to install) and no DirectXTex; use the x64-windows-static triplet
+# and VCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON. The release workflow builds it this way.
+option(EASYLODF4_ONLY "Build only EasyLODF4, with the static runtime" OFF)
+if(EASYLODF4_ONLY)
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+else()
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+endif()
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
 
 find_package(ZLIB REQUIRED)
 find_package(lz4 CONFIG REQUIRED)
 find_package(nifly CONFIG REQUIRED)
-find_package(directxtex CONFIG REQUIRED)
-find_package(nlohmann_json CONFIG REQUIRED)
+if(NOT EASYLODF4_ONLY)
+	find_package(directxtex CONFIG REQUIRED)
+	find_package(nlohmann_json CONFIG REQUIRED)
+endif()
 
 # Core: no game or CommonLib dependency, so the CLI and the SKSE plugin share it.
 add_library(lodlite_core STATIC
@@ -43,6 +53,7 @@ target_include_directories(lodlite_nif PUBLIC src/nif)
 target_compile_options(lodlite_nif PRIVATE /W3 /utf-8 /wd4267 /wd4244)
 target_link_libraries(lodlite_nif PRIVATE nifly)
 
+if(NOT EASYLODF4_ONLY)
 # Offline GPU rendering (D3D11): model views for tree billboards and impostors, image
 # files. Sees only the plain NIF types, not nifly.
 add_library(lodlite_render STATIC src/render/Gpu.cpp src/render/ViewBaker.cpp src/render/CrownShade.cpp src/render/ImageOps.cpp
@@ -51,11 +62,13 @@ target_include_directories(lodlite_render PUBLIC src/render)
 target_compile_definitions(lodlite_render PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(lodlite_render PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(lodlite_render PUBLIC lodlite_nif PRIVATE Microsoft::DirectXTex d3d11 dxgi d3dcompiler ole32)
+endif()
 
 # Vendored: meshoptimizer 1.3 (simplifier, remesher) and xatlas (UV unwrap), both MIT.
 file(GLOB MESHOPT_SOURCES CONFIGURE_DEPENDS third_party/meshoptimizer/*.cpp)
 add_library(meshoptimizer STATIC ${MESHOPT_SOURCES})
 target_include_directories(meshoptimizer PUBLIC third_party/meshoptimizer)
+if(NOT EASYLODF4_ONLY)
 add_library(xatlas STATIC third_party/xatlas/xatlas.cpp)
 target_include_directories(xatlas PUBLIC third_party/xatlas)
 
@@ -96,8 +109,9 @@ add_executable(lodlite_cli
 	src/cli/lodlite_cli.manifest)
 target_link_libraries(lodlite_cli PRIVATE lodlite_lod)
 target_link_options(lodlite_cli PRIVATE $<$<CONFIG:Release>:/PDBALTPATH:lodlite_cli.pdb>)
+endif()
 
-# Fallout 4 terrain LOD from a deployed game folder (Vortex or a manual install): no MO2, no GPU.
+# EasyLODF4: Fallout 4 LOD from a deployed game folder (Vortex or a manual install): no MO2, no GPU.
 add_executable(lodlite_fo4 src/fo4/main.cpp src/fo4/ObjectLod.cpp src/fo4/SaveGame.cpp src/fo4/GrassAtlas.cpp src/fo4/Gui.cpp src/fo4/TexAtlas.cpp src/fo4/EasyLODF4.rc src/lod/AutoLod.cpp src/lod/TerrainTile.cpp src/lod/MeshSimplify.cpp src/lod/LodSettings.cpp)
 target_include_directories(lodlite_fo4 PRIVATE src/lod src/fo4)
 target_compile_options(lodlite_fo4 PRIVATE /W4 /permissive- /utf-8)
