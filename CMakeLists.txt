@@ -98,7 +98,9 @@ target_link_libraries(lodlite_cli PRIVATE lodlite_lod)
 target_link_options(lodlite_cli PRIVATE $<$<CONFIG:Release>:/PDBALTPATH:lodlite_cli.pdb>)
 
 # Fallout 4 terrain LOD from a deployed game folder (Vortex or a manual install): no MO2, no GPU.
-add_executable(lodlite_fo4 src/fo4/main.cpp src/fo4/ObjectLod.cpp src/fo4/SaveGame.cpp src/fo4/GrassAtlas.cpp src/lod/AutoLod.cpp src/lod/TerrainTile.cpp src/lod/MeshSimplify.cpp src/lod/LodSettings.cpp)
+add_executable(lodlite_fo4 src/fo4/main.cpp src/fo4/ObjectLod.cpp src/fo4/SaveGame.cpp src/fo4/GrassAtlas.cpp src/fo4/Gui.cpp src/fo4/lodlite_fo4.rc src/lod/AutoLod.cpp src/lod/TerrainTile.cpp src/lod/MeshSimplify.cpp src/lod/LodSettings.cpp)
 target_include_directories(lodlite_fo4 PRIVATE src/lod src/fo4)
 target_compile_options(lodlite_fo4 PRIVATE /W4 /permissive- /utf-8)
-target_link_libraries(lodlite_fo4 PRIVATE lodlite_core lodlite_nif meshoptimizer shell32 ole32 advapi32 uuid)
+target_link_libraries(lodlite_fo4 PRIVATE lodlite_core lodlite_nif meshoptimizer comctl32 gdi32 shell32 ole32 advapi32 uuid)
+# lodlite_fo4.rc embeds its own manifest (common controls 6, DPI awareness)
+target_link_options(lodlite_fo4 PRIVATE /MANIFEST:NO)

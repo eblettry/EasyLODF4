@@ -174,9 +174,11 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 		return std::nullopt;
 	const float tuftWidth = std::max({maxX - minX, maxY - minY, 8.0f});
 
-	// Tufts spread over the patch: enough to fill it side by side, more for dense grass.
+	// Tufts spread over the patch: as many as cover its area once (more for dense grass), times
+	// the fullness asked for.
 	const float fill = std::clamp(std::sqrt(std::max(density, 1) / 20.0f), 0.5f, 1.6f);
-	const int tufts = std::clamp(static_cast<int>(std::lround(st.patchWidth / tuftWidth * 1.4f * fill)), 2, 24);
+	const float cover = st.patchWidth * st.patchDepth / (tuftWidth * tuftWidth);
+	const int tufts = std::clamp(static_cast<int>(std::lround(cover * fill * st.fullness)), 2, 160);
 	struct Tuft {
 		float x, y, cosA, sinA, scale;
 	};
@@ -186,10 +188,10 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 	float cardTop = 0;
 	for (int i = 0; i < tufts; ++i) {
 		const float a = rng.unit() * 6.2831853f;
-		const float scale = 1.0f + (rng.unit() * 2 - 1) * std::clamp(heightRange, 0.0f, 0.8f);
+		const float scale = (1.0f + (rng.unit() * 2 - 1) * std::clamp(heightRange, 0.0f, 0.8f));
 		// stratified across the width, so the patch reads as a continuous strip
 		placed.push_back({-usable * 0.5f + usable * (i + rng.unit()) / tufts, (rng.unit() - 0.5f) * st.patchDepth, std::cos(a), std::sin(a), scale});
-		cardTop = std::max(cardTop, top * scale);
+		cardTop = std::max(cardTop, top * scale * st.heightScale);
 	}
 
 	const int W = st.width * st.supersample, H = st.height * st.supersample;
@@ -207,7 +209,8 @@ std::optional<GrassCard> renderGrassCard(const std::vector<TuftShape>& model, fl
 			std::vector<float> shade(m.positions.size());
 			for (size_t i = 0; i < m.positions.size(); ++i) {
 				const auto& p = m.positions[i];
-				const float x = t.x + t.scale * (p[0] * t.cosA - p[1] * t.sinA), y = t.y + t.scale * (p[0] * t.sinA + p[1] * t.cosA), z = t.scale * p[2];
+				const float x = t.x + t.scale * (p[0] * t.cosA - p[1] * t.sinA), y = t.y + t.scale * (p[0] * t.sinA + p[1] * t.cosA),
+							z = t.scale * p[2] * st.heightScale;
 				const auto q = toPx(x, z);
 				v[i] = {q[0], q[1], y};
 				// darker towards the ground, as the grass shades itself

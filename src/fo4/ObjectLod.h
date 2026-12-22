@@ -30,6 +30,7 @@ struct ObjectLodStats {
 	size_t generatedPlacements = 0;           // placed statics drawn with a generated LOD model
 	size_t builtPlacements = 0;               // objects built in settlements drawn with one
 	size_t grassCards = 0, grassKinds = 0;    // grass billboards placed, kinds of grass drawn
+	size_t grassDebrisKinds = 0;              // kinds left out as debris (GrassLodOptions::debris)
 	std::map<std::string, size_t> grassUnusable;  // grass model -> spots left out (missing, or nothing to draw)
 	size_t generatedModels = 0, generatedEmpty = 0;  // generated models built; full models with nothing left to draw
 	std::map<std::string, size_t> missingTextures;   // diffuse texture no mod or archive has -> LOD model shapes left out for it
@@ -54,7 +55,10 @@ inline lod::AutoLodConfig fo4AutoLodDefaults()
 // slope, water and density rules), crossed cards showing a patch of that grass from the side.
 struct GrassLodOptions {
 	bool enabled = true;
-	float spacing = 256;      // units between cards (each card spans this much)
+	float spacing = 256;      // units between cards (each card spans this much): the density
+	float fullness = 1;       // how thickly each card's patch is drawn (tufts, times the area-filling count)
+	float heightScale = 1;    // grass drawn this much taller than its models
+	bool debris = false;      // also the "grass" kinds that are rubble, rocks or planks (mostly solid models)
 	float minWeight = 0.15f;  // share of grass-growing textures under a spot below which none is placed
 	std::string diffuseOverride;  // non-empty: the cards draw this texture (canary test builds)
 	// The worldspace's terrain and texture layers (grass needs both; none: no grass).

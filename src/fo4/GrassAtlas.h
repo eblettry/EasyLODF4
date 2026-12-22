@@ -31,7 +31,9 @@ struct TuftShape {
 
 struct GrassCardStyle {
 	float patchWidth = 256;  // world units the card spans (the spacing of the cards)
-	float patchDepth = 96;   // depth of the patch drawn into it
+	float patchDepth = 128;  // depth of the patch drawn into it
+	float fullness = 1;      // tufts drawn into the patch, times the area-filling count
+	float heightScale = 1;   // tufts drawn this much taller
 	int width = 256, height = 64;  // pixels of the card in the atlas
 	int supersample = 4;
 };

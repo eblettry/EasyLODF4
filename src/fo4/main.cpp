@@ -8,6 +8,10 @@
 #include "TerrainTile.h"
 #include "ObjectLod.h"
 #include "SaveGame.h"
+#include "ToolOptions.h"
+#ifdef _WIN32
+#include "Gui.h"
+#endif
 #include "esp/Format.h"
 #include "esp/LoadOrder.h"
 #include "material/Material.h"
@@ -43,7 +47,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.6.0-fo4-grass";
+constexpr const char* kVersion = "0.7.0-fo4-gui";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -73,13 +77,10 @@ std::vector<uint8_t> pinkDds()
 	return d;
 }
 
-struct Options {
-	fs::path game, plugins, iniDir, out, zip, extractList, save;
-	bool noSave = false, noSettlements = false, noGrass = false;
-	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
-	unsigned threads = 0;
-	bool noZip = false, pause = false, canary = false, canaryGenerated = false, canaryBuilt = false, canaryGrass = false, noTerrain = false, noObjects = false, noGenerated = false;
-};
+using Options = fo4::ToolOptions;
+
+// Where messages go besides the log: the console, or the window's log view (set by the window).
+std::function<void(const std::string&)> gEcho;
 
 void usage()
 {
@@ -93,6 +94,10 @@ void usage()
 		"  --no-save           read no save: quest-switched objects as the plugins say\n"
 		"  --no-settlements    leave out what you built in settlements (read from the save)\n"
 		"  --no-grass          no grass billboards\n"
+		"  --grass-spacing N   units between grass cards (default 256; smaller is denser)\n"
+		"  --grass-fullness F  how thickly each card is filled with tufts (default 1)\n"
+		"  --grass-height F    grass drawn this much taller (default 1)\n"
+		"  --grass-debris      also rubble, rock and plank \"grass\" kinds\n"
 		"  --out <dir>         output folder (default: \"lodlite FO4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
@@ -332,9 +337,14 @@ int extract(const vfs::GameData& data, const Options& opt, const std::function<v
 int run(const Options& opt, FILE* log)
 {
 	auto say = [&](const std::string& s) {
-		std::printf("%s\n", s.c_str());
+		if (gEcho)
+			gEcho(s);
+		else {
+			std::printf("%s\n", s.c_str());
+			std::fflush(stdout);
+		}
 		std::fprintf(log, "%s\n", s.c_str());
-		std::fflush(stdout);
+		std::fflush(log);
 	};
 	const auto t0 = std::chrono::steady_clock::now();
 	auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
@@ -525,6 +535,10 @@ int run(const Options& opt, FILE* log)
 				oo.grass.layers = &*layers;
 			}
 			oo.grass.enabled = !opt.noGrass;
+			oo.grass.spacing = opt.grassSpacing;
+			oo.grass.fullness = opt.grassFullness;
+			oo.grass.heightScale = opt.grassHeight;
+			oo.grass.debris = opt.grassDebris;
 			if (opt.canaryGrass)
 				oo.grass.diffuseOverride = kCanaryTexture;
 			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
@@ -547,7 +561,7 @@ int run(const Options& opt, FILE* log)
 				if (st.builtPlacements)
 					say(std::format("  {} pieces you built in settlements drawn with generated LOD models", st.builtPlacements));
 				if (st.grassCards)
-					say(std::format("  {} grass billboards of {} kinds of grass", st.grassCards, st.grassKinds));
+					say(std::format("  {} grass billboards of {} kinds of grass ({} rubble/debris kinds left out)", st.grassCards, st.grassKinds, st.grassDebrisKinds));
 				size_t grassLeftOut = 0;
 				for (auto& [m, n] : st.grassUnusable) {
 					grassLeftOut += n;
@@ -601,6 +615,10 @@ int run(const Options& opt, FILE* log)
 
 }
 
+namespace {
+int buildAll(Options opt, const fs::path& exeDir);
+}
+
 int main([[maybe_unused]] int argc, char** argv)
 {
 #ifdef _WIN32
@@ -618,6 +636,21 @@ int main([[maybe_unused]] int argc, char** argv)
 #endif
 	Options opt;
 	opt.pause = ownConsole();
+#ifdef _WIN32
+	// Double-clicked with no options: the window. The console it came with is hidden.
+	if (args.size() == 1 && opt.pause) {
+		if (HWND console = GetConsoleWindow())
+			ShowWindow(console, SW_HIDE);
+		FreeConsole();
+		opt.pause = false;
+		return fo4::runGui(opt, programDir(argv[0]), [](const Options& o, const std::function<void(const std::string&)>& echo) {
+			gEcho = echo;
+			const int rc = buildAll(o, programDir(nullptr));
+			gEcho = nullptr;
+			return rc;
+		});
+	}
+#endif
 	for (size_t i = 1; i < args.size(); ++i) {
 		const std::string& a = args[i];
 		auto value = [&]() -> std::string {
@@ -643,6 +676,14 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.noGrass = true;
 		else if (a == "--canary-grass")
 			opt.canaryGrass = true;
+		else if (a == "--grass-spacing")
+			opt.grassSpacing = std::clamp(std::stof(value()), 64.0f, 1024.0f);
+		else if (a == "--grass-fullness")
+			opt.grassFullness = std::clamp(std::stof(value()), 0.1f, 8.0f);
+		else if (a == "--grass-height")
+			opt.grassHeight = std::clamp(std::stof(value()), 0.5f, 4.0f);
+		else if (a == "--grass-debris")
+			opt.grassDebris = true;
 		else if (a == "--out")
 			opt.out = u8path(value());
 		else if (a == "--zip")
@@ -675,8 +716,22 @@ int main([[maybe_unused]] int argc, char** argv)
 			return 2;
 		}
 	}
+	return buildAll(opt, programDir(argv[0]));
+}
+
+namespace {
+
+// One build: output paths defaulted next to the program, the log opened, run(), the log closed.
+int buildAll(Options opt, const fs::path& exeDir)
+{
+	auto echo = [](const std::string& s) {
+		if (gEcho)
+			gEcho(s);
+		else
+			std::fprintf(stderr, "%s\n", s.c_str());
+	};
 	if (opt.out.empty())
-		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : opt.canaryBuilt ? "lodlite FO4 Canary Settlements" : opt.canaryGrass ? "lodlite FO4 Canary Grass" : "lodlite FO4 Output");
+		opt.out = exeDir / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : opt.canaryBuilt ? "lodlite FO4 Canary Settlements" : opt.canaryGrass ? "lodlite FO4 Canary Grass" : "lodlite FO4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 
@@ -697,12 +752,15 @@ int main([[maybe_unused]] int argc, char** argv)
 	try {
 		rc = run(opt, log);
 	} catch (const std::exception& e) {
-		std::fprintf(stderr, "error: %s\n", e.what());
+		echo(std::string("error: ") + e.what());
 		std::fprintf(log, "error: %s\n", e.what());
 	}
 	if (log != stderr) {
 		std::fclose(log);
-		std::printf("log: %s\n", pathU8(logPath).c_str());
+		if (gEcho)
+			gEcho("log: " + pathU8(logPath));
+		else
+			std::printf("log: %s\n", pathU8(logPath).c_str());
 	}
 	if (opt.pause) {
 		std::printf("\nPress Enter to close.");
@@ -710,4 +768,6 @@ int main([[maybe_unused]] int argc, char** argv)
 		(void)std::getchar();
 	}
 	return rc;
+}
+
 }

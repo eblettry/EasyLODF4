@@ -1,0 +1,18 @@
+#pragma once
+// What lodlite_fo4 builds: set from the command line or from its window (fo4/Gui).
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace lodlite::fo4 {
+
+struct ToolOptions {
+	std::filesystem::path game, plugins, iniDir, out, zip, extractList, save;
+	bool noSave = false, noSettlements = false, noGrass = false, grassDebris = false;
+	float grassSpacing = 256, grassFullness = 1, grassHeight = 1;
+	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
+	unsigned threads = 0;
+	bool noZip = false, pause = false, canary = false, canaryGenerated = false, canaryBuilt = false, canaryGrass = false, noTerrain = false, noObjects = false, noGenerated = false;
+};
+
+}

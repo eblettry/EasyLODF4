@@ -16,6 +16,7 @@
 #include <optional>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace lodlite::fo4 {
 
@@ -305,7 +306,7 @@ bool waterAllows(const world::Grass& g, float ground, std::optional<float> water
 // share of each landscape texture under a spot (layer opacity, top layer first), the kinds of
 // grass those textures list that the spot's slope and water allow, one of them picked by weight.
 std::vector<GrassSpot> placeGrass(const world::WorldModel& model, const world::Terrain& terrain, const world::TerrainLayers& layers,
-	const lod::LodSettings& tree, const GrassLodOptions& o)
+	const lod::LodSettings& tree, const GrassLodOptions& o, const std::unordered_set<uint32_t>& excluded)
 {
 	std::vector<GrassSpot> spots;
 	if (!tree.hasLevel(4) || model.grasses.empty())
@@ -362,7 +363,8 @@ std::vector<GrassSpot> placeGrass(const world::WorldModel& model, const world::T
 					bool any = false;
 					for (uint32_t gid : lg->second) {
 						auto g = model.grasses.find(gid);
-						if (g == model.grasses.end() || g->second.model.empty() || slope < g->second.minSlope || slope > g->second.maxSlope ||
+						if (g == model.grasses.end() || g->second.model.empty() || excluded.contains(gid) || slope < g->second.minSlope ||
+							slope > g->second.maxSlope ||
 							!waterAllows(g->second, *ground, water))
 							continue;
 						const float cw = w * std::max<float>(g->second.density, 1);
@@ -372,7 +374,8 @@ std::vector<GrassSpot> placeGrass(const world::WorldModel& model, const world::T
 					}
 					grassy += any ? w : 0;
 				}
-				if (cands.empty() || grassy < o.minWeight || unit(hash3(gx, gy, 3)) >= grassy)
+				// where grass textures blend out, fewer cards
+				if (cands.empty() || grassy < o.minWeight || unit(hash3(gx, gy, 3)) >= std::min(1.0f, grassy * 1.5f))
 					continue;
 				float pick = unit(hash3(gx, gy, 4)) * total;
 				uint32_t chosen = cands.back().grass;
@@ -382,7 +385,7 @@ std::vector<GrassSpot> placeGrass(const world::WorldModel& model, const world::T
 						break;
 					}
 				// sparse grass gets fewer cards
-				if (unit(hash3(gx, gy, 5)) >= std::clamp(model.grasses.at(chosen).density / 20.0f, 0.3f, 1.0f))
+				if (unit(hash3(gx, gy, 5)) >= std::clamp(model.grasses.at(chosen).density / 10.0f, 0.5f, 1.0f))
 					continue;
 				const float yaw = unit(hash3(gx, gy, 6)) * 3.14159265f;
 				// each card on the lowest ground under its ends, so neither end floats on a slope
@@ -529,13 +532,47 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	std::map<TileKey, std::vector<const GrassSpot*>> grassTiles;
 	const std::string grassFolder = "textures\\terrain\\" + lower(worldEditorId) + "\\objects\\";
 	if (options.grass.enabled && options.grass.terrain && options.grass.layers) {
-		grassSpots = placeGrass(model, *options.grass.terrain, *options.grass.layers, tree, options.grass);
+		// Kinds that are rubble, rocks or planks rather than grass: mostly solid (not alpha-tested)
+		// models. Left out unless asked for: as cards they read as little walls.
+		std::unordered_set<uint32_t> excluded;
+		if (!options.grass.debris) {
+			std::vector<uint32_t> listed;
+			for (const auto& [tex, list] : model.landGrass)
+				listed.insert(listed.end(), list.begin(), list.end());
+			std::sort(listed.begin(), listed.end());
+			listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
+			std::vector<char> debris(listed.size(), 0);
+			parallelFor(listed.size(), options.threads, [&](size_t k) {
+				auto g = model.grasses.find(listed[k]);
+				if (g == model.grasses.end() || g->second.model.empty())
+					return;
+				const auto* parts = models.get(g->second.model);
+				if (!parts || parts->empty())
+					return;
+				size_t cut = 0, all = 0;
+				for (const Part& p : *parts) {
+					all += p.mesh.triangles.size();
+					cut += p.look.alphaTest ? p.mesh.triangles.size() : 0;
+				}
+				debris[k] = cut * 2 < all;
+			});
+			for (size_t k = 0; k < listed.size(); ++k)
+				if (debris[k]) {
+					excluded.insert(listed[k]);
+					++stats.grassDebrisKinds;
+				}
+		}
+		grassSpots = placeGrass(model, *options.grass.terrain, *options.grass.layers, tree, options.grass, excluded);
 		std::vector<uint32_t> used;
 		for (const auto& s : grassSpots)
 			used.push_back(s.grass);
 		std::sort(used.begin(), used.end());
 		used.erase(std::unique(used.begin(), used.end()), used.end());
 		std::vector<std::optional<GrassCard>> cards(used.size());
+		GrassCardStyle style;
+		style.patchWidth = options.grass.spacing;
+		style.fullness = options.grass.fullness;
+		style.heightScale = options.grass.heightScale;
 		parallelFor(used.size(), options.threads, [&](size_t k) {
 			const world::Grass& g = model.grasses.at(used[k]);
 			const auto* parts = models.get(g.model);
@@ -559,7 +596,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 				tuft.push_back({&p.mesh, &textures[it->second], p.look.alphaTest, p.look.threshold});
 			}
 			if (!tuft.empty())
-				cards[k] = renderGrassCard(tuft, g.heightRange, g.density, used[k]);
+				cards[k] = renderGrassCard(tuft, g.heightRange, g.density, used[k], style);
 		});
 		std::vector<const Image*> images;
 		std::vector<uint32_t> drawn;
