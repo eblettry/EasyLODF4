@@ -125,10 +125,16 @@ public:
 		}
 		auto parts = load(key);
 		std::lock_guard lock(mutex_);
-		auto& slot = cache_[key];
-		if (!slot && parts)
-			slot = std::make_unique<std::vector<Part>>(std::move(*parts));
-		return slot.get();
+		auto [it, added] = cache_.try_emplace(key);
+		if (added) {  // another thread may have built the same model meanwhile: count it once
+			if (parts)
+				it->second = std::make_unique<std::vector<Part>>(std::move(*parts));
+			if (key.starts_with("meshes\\lodlite\\auto\\") && it->second) {
+				std::lock_guard statsLock(statsMutex_);
+				++(it->second->empty() ? stats_.generatedEmpty : stats_.generatedModels);
+			}
+		}
+		return it->second.get();
 	}
 
 private:
@@ -151,11 +157,6 @@ private:
 				return l.diffuse.empty() || l.alphaTest || l.blended || l.decal;
 			});
 			*meshes = lod::simplifyModel(*meshes, generated->first, autoLod_);
-			std::lock_guard lock(statsMutex_);
-			if (meshes->empty())
-				++stats_.generatedEmpty;
-			else
-				++stats_.generatedModels;
 		}
 		std::vector<Part> parts;
 		for (auto& m : *meshes) {
@@ -283,13 +284,15 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	// big enough for (the editor's bounds x scale), named so Models builds them from the full model.
 	const lod::AutoLodConfig& autoLod = options.autoLod;
 	std::map<std::pair<const world::BaseObject*, unsigned>, std::array<std::string, 4>> generatedSets;
-	auto lodModels = [&](const world::BaseObject& base, float scale, uint32_t refFlags) -> const std::array<std::string, 4>* {
+	auto lodModels = [&](const world::BaseObject& base, float scale, const world::Placement& ref) -> const std::array<std::string, 4>* {
 		if (base.hasLodModel())
 			return &base.lod;
 		if (!autoLod.enabled || !autoLodCandidate(base))
 			return nullptr;
-		// Persistent + IsFullLOD: the game draws the full model at any distance already.
-		if ((refFlags & (esp::RecFlag::Persistent | esp::RecFlag::IsFullLod)) == (esp::RecFlag::Persistent | esp::RecFlag::IsFullLod))
+		// Only objects that are always there: none a quest can switch on or off (enable parents),
+		// which a LOD model would show where the game has nothing; and not Persistent + IsFullLOD,
+		// which the game draws in full at any distance already.
+		if (!ref.alwaysPresent() || ref.isFullLod())
 			return nullptr;
 		const float dx = static_cast<float>(base.bounds[3] - base.bounds[0]), dy = static_cast<float>(base.bounds[4] - base.bounds[1]),
 					dz = static_cast<float>(base.bounds[5] - base.bounds[2]);
@@ -321,7 +324,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			continue;
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {
-			if (const auto* lod = lodModels(bit->second, ref->scale, ref->flags))
+			if (const auto* lod = lodModels(bit->second, ref->scale, *ref))
 				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod});
 			continue;
 		}
@@ -333,7 +336,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			if (pit == model.bases.end())
 				continue;
 			for (const auto& pl : part.placements) {
-				const auto* lod = lodModels(pit->second, ref->scale * pl.scale, ref->flags);
+				const auto* lod = lodModels(pit->second, ref->scale * pl.scale, *ref);
 				if (!lod)
 					continue;
 				const auto off = apply(rot, pl.pos);

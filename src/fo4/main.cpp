@@ -41,7 +41,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.3.0-fo4-generated";
+constexpr const char* kVersion = "0.3.1-fo4-generated";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
