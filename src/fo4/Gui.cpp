@@ -338,7 +338,8 @@ int runGui(const ToolOptions& defaults, const std::filesystem::path& exeDir,
 	wc.hCursor = LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
 	wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
 	wc.lpszClassName = L"EasyLODF4Window";
-	wc.hIcon = LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+	wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+	wc.hIconSm = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
 	RegisterClassExW(&wc);
 	RECT r{0, 0, state.px(680), state.px(652)};
 	AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
