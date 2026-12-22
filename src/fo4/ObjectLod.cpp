@@ -128,6 +128,9 @@ struct Part {
 struct Swap {
 	std::unordered_map<std::string, std::pair<std::string, float>> materials;
 	float colorIndex = -1;  // the base's MODC: palette row of its palette materials
+	// It recolours the full model's materials but none of the LOD materials (under lod\): the
+	// object's own LOD models would keep its default colours.
+	bool missesLod = false;
 };
 
 std::string swapKey(std::string_view stored)
@@ -532,7 +535,23 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					dz = static_cast<float>(base.bounds[5] - base.bounds[2]);
 		return std::sqrt(dx * dx + dy * dy + dz * dz) * scale;
 	};
-	auto lodModels = [&](const world::BaseObject& base, float scale, const world::Placement& ref) -> const std::array<std::string, 4>* {
+	auto lodModels = [&](const world::BaseObject& base, float scale, const world::Placement& ref, bool swapMissesLod) -> const std::array<std::string, 4>* {
+		if (base.hasLodModel() && swapMissesLod && !base.model.empty() && autoLod.enabled) {
+			// Recoloured by a material swap that has nothing for its LOD materials: its LOD models
+			// made from the full model (which the swap does recolour) at every level it has one.
+			auto [it, added] = generatedSets.try_emplace({&base, 0x200u});
+			if (added) {
+				it->second = base.lod;
+				std::string full = vfs::normalizePath(base.model);
+				if (!full.starts_with("meshes\\"))
+					full = "meshes\\" + full;
+				for (int l = 0; l < 4; ++l)
+					if (!base.lod[l].empty() && tree.hasLevel(4 << l))
+						it->second[l] = lod::autoLodPath(full, l);
+			}
+			++stats.swapRebuiltPlacements;
+			return &it->second;
+		}
 		if (base.hasLodModel()) {
 			// Higher detail: the near levels of large objects made from their full models, which
 			// keep far more of their shape and texture than the game's own LOD models there.
@@ -597,6 +616,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 				for (const auto& sub : it->second.substitutions)
 					if (!sub.from.empty() && !sub.to.empty())
 						s.materials[swapKey(sub.from)] = {swapKey(sub.to), sub.colorIndex};
+		s.missesLod = !s.materials.empty() && std::none_of(s.materials.begin(), s.materials.end(), [](const auto& m) { return m.first.starts_with("lod\\"); });
 		const uint32_t idx = s.materials.empty() && s.colorIndex < 0 ? 0 : static_cast<uint32_t>(swaps.size());
 		if (idx)
 			swaps.push_back(std::move(s));
@@ -614,8 +634,9 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			continue;
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {
-			if (const auto* lod = lodModels(bit->second, ref->scale, *ref))
-				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod, ref->built, swapFor(bit->second, 0, ref->materialSwap)});
+			const uint32_t swap = swapFor(bit->second, 0, ref->materialSwap);
+			if (const auto* lod = lodModels(bit->second, ref->scale, *ref, swaps[swap].missesLod))
+				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod, ref->built, swap});
 			continue;
 		}
 		auto cit = model.collections.find(ref->base);
@@ -626,13 +647,13 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 			if (pit == model.bases.end())
 				continue;
 			for (const auto& pl : part.placements) {
-				const auto* lod = lodModels(pit->second, ref->scale * pl.scale, *ref);
+				const uint32_t swap = swapFor(pit->second, cit->second.materialSwap, ref->materialSwap);
+				const auto* lod = lodModels(pit->second, ref->scale * pl.scale, *ref, swaps[swap].missesLod);
 				if (!lod)
 					continue;
 				const auto off = apply(rot, pl.pos);
 				instances.push_back({{ref->pos[0] + ref->scale * off[0], ref->pos[1] + ref->scale * off[1], ref->pos[2] + ref->scale * off[2]},
-					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod, ref->built,
-					swapFor(pit->second, cit->second.materialSwap, ref->materialSwap)});
+					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod, ref->built, swap});
 			}
 		}
 	}

@@ -32,7 +32,8 @@ struct ObjectLodStats {
 	size_t grassCarpet = 0;                   // carpet patches laid
 	size_t upgradedPlacements = 0;
 	size_t paletteBaked = 0;
-	size_t swappedPlacements = 0, swapCombinations = 0;  // placed with material swaps (recoloured), distinct swap sets                  // grayscale-to-palette textures baked to their colours (outside the sheet)            // objects with their own LOD models drawn with generated ones nearby
+	size_t swappedPlacements = 0, swapCombinations = 0;
+	size_t swapRebuiltPlacements = 0;  // recoloured objects whose own LOD models the swap misses: made from their full models  // placed with material swaps (recoloured), distinct swap sets                  // grayscale-to-palette textures baked to their colours (outside the sheet)            // objects with their own LOD models drawn with generated ones nearby
 	size_t atlasTextures = 0, atlasPages = 0, atlasUnreadable = 0;  // the texture sheet
 	uint64_t atlasBytes = 0;
 	size_t grassCards = 0, grassKinds = 0;    // grass billboards placed, kinds of grass drawn
