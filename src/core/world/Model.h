@@ -84,6 +84,8 @@ struct Placement {
 	// parity along the chain is inverted relative to that controller.
 	uint32_t rootEnableParent = 0;
 	bool rootEnableOpposite = false;
+	// Placed by the player in workshop mode (read from a save, not from any plugin).
+	bool built = false;
 
 	// In every game, whatever quests have done: what static LOD can show.
 	bool alwaysPresent() const;

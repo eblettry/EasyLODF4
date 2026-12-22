@@ -71,9 +71,9 @@ std::string lower(std::string s)
 // markers), less what a simplified copy draws badly or the game never shows at a distance:
 // foliage (cut-out leaves; tree LOD mods cover trees), water and its effects, roads and
 // sidewalks (the terrain LOD texture has them), clouds, fog, occluders, models made to have none.
-bool autoLodCandidate(const world::BaseObject& base)
+bool generatable(const world::BaseObject& base)
 {
-	if (!lod::autoLodCandidate(base) || base.kind != world::BaseKind::Static)
+	if (!lod::autoLodCandidate(base))
 		return false;
 	std::string p = vfs::normalizePath(base.model);
 	if (p.starts_with("meshes\\"))
@@ -87,6 +87,11 @@ bool autoLodCandidate(const world::BaseObject& base)
 		if (e.find(x) != std::string::npos || p.find(x) != std::string::npos)
 			return false;
 	return base.bounds != std::array<int16_t, 6>{};
+}
+
+bool autoLodCandidate(const world::BaseObject& base)
+{
+	return base.kind == world::BaseKind::Static && generatable(base);
 }
 
 // What a LOD shape draws with: the textures and alpha settings the game uses for it.
@@ -246,6 +251,7 @@ struct Instance {
 	float scale;
 	const world::BaseObject* base;
 	const std::array<std::string, 4>* lod;  // the base's LOD models, or generated ones (empty: none at that level)
+	bool built = false;                     // built by the player in a settlement
 };
 
 struct Placed {
@@ -287,7 +293,10 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	auto lodModels = [&](const world::BaseObject& base, float scale, const world::Placement& ref) -> const std::array<std::string, 4>* {
 		if (base.hasLodModel())
 			return &base.lod;
-		if (!autoLod.enabled || !autoLodCandidate(base))
+		// Built in a settlement: walls, floors, roofs... are small pieces that only make a
+		// building together, so they have their own (smaller) sizes.
+		const bool built = ref.built;
+		if (built ? !options.settlements || !generatable(base) : !autoLod.enabled || !autoLodCandidate(base))
 			return nullptr;
 		// Without a save, only objects that are always there: none a quest can switch on or off
 		// (enable parents), which a LOD model would show where the game has nothing; and not Persistent + IsFullLOD,
@@ -300,7 +309,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		const float size = std::sqrt(dx * dx + dy * dy + dz * dz) * scale;
 		unsigned mask = 0;
 		for (int l = 0; l < 4; ++l)
-			if (size >= autoLod.minSize[l] && tree.hasLevel(4 << l))
+			if (size >= (built ? options.builtMinSize[l] : autoLod.minSize[l]) && tree.hasLevel(4 << l))
 				mask |= 1u << l;
 		if (!mask)
 			return nullptr;
@@ -313,7 +322,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 				if (mask & (1u << l))
 					it->second[l] = lod::autoLodPath(full, l);  // under meshes\lodlite\auto\..., kept with its meshes\ prefix below
 		}
-		++stats.generatedPlacements;
+		++(built ? stats.builtPlacements : stats.generatedPlacements);
 		return &it->second;
 	};
 	std::vector<Instance> instances;
@@ -328,7 +337,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		const Mat3 rot = refRotation(ref->rot);
 		if (auto bit = model.bases.find(ref->base); bit != model.bases.end()) {
 			if (const auto* lod = lodModels(bit->second, ref->scale, *ref))
-				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod});
+				instances.push_back({ref->pos, rot, ref->scale, &bit->second, lod, ref->built});
 			continue;
 		}
 		auto cit = model.collections.find(ref->base);
@@ -344,7 +353,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 					continue;
 				const auto off = apply(rot, pl.pos);
 				instances.push_back({{ref->pos[0] + ref->scale * off[0], ref->pos[1] + ref->scale * off[1], ref->pos[2] + ref->scale * off[2]},
-					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod});
+					mul(rot, refRotation(pl.rot)), ref->scale * pl.scale, &pit->second, lod, ref->built});
 			}
 		}
 	}
@@ -396,6 +405,8 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 				Look look = part.look;
 				if (generated && !options.generatedDiffuseOverride.empty())
 					look.diffuse = options.generatedDiffuseOverride;
+				if (p.instance->built && !options.builtDiffuseOverride.empty())
+					look.diffuse = options.builtDiffuseOverride;
 				auto& list = byLook[look];
 				if (list.empty() || !nif::shapeHasRoom(list.back(), m.positions.size(), m.triangles.size())) {
 					nif::LodShape s;

@@ -26,6 +26,7 @@ struct ObjectLodStats {
 	std::map<std::string, size_t> missingModels;     // LOD model path -> placements that name it
 	std::map<std::string, size_t> missingMaterials;  // material file -> shapes using it
 	size_t generatedPlacements = 0;           // placed statics drawn with a generated LOD model
+	size_t builtPlacements = 0;               // objects built in settlements drawn with one
 	size_t generatedModels = 0, generatedEmpty = 0;  // generated models built; full models with nothing left to draw
 	std::map<std::string, size_t> missingTextures;   // diffuse texture no mod or archive has -> LOD model shapes left out for it
 };
@@ -48,6 +49,7 @@ inline lod::AutoLodConfig fo4AutoLodDefaults()
 struct ObjectLodOptions {
 	std::string diffuseOverride;  // non-empty: every shape draws this texture (canary test builds)
 	std::string generatedDiffuseOverride;  // non-empty: shapes of generated LOD models draw this texture
+	std::string builtDiffuseOverride;      // non-empty: what the player built draws this texture
 	unsigned threads = 0;
 	// true: every reference not deleted or disabled by its own flag, enable parents not followed,
 	// as the game's own LOD and xLODGen do (the Prydwen and other quest-enabled structures are
@@ -56,6 +58,10 @@ struct ObjectLodOptions {
 	// The model's enable states are a save's (world::applyCurrentFlags): draw what is there in
 	// that game, quest-switched or not; overrides includeSwitchable.
 	bool currentState = false;
+	// Objects the player built (world::Placement::built), drawn with generated LOD models from
+	// this size (bounds diagonal x scale) per level: wall and floor pieces at levels 4 and 8.
+	bool settlements = true;
+	std::array<float, 4> builtMinSize = {256, 256, 2048, 8192};
 	// LOD models made from the full models of large statics no mod gives one (lod/AutoLod). The
 	// Fallout 4 defaults are stricter than lodlite's Skyrim ones: its worldspace is densely built,
 	// and object LOD has no atlas here, so every generated shape is a draw call.

@@ -20,6 +20,13 @@ struct SaveGame {
 	std::vector<std::string> fullPlugins, lightPlugins;  // the save's load order
 	// Runtime FormID in the save's load order -> the reference's current record flags.
 	std::unordered_map<uint32_t, uint32_t> refFlags;
+	// Objects made in game (workshop builds, also dropped items): FormIDs in the save's load order.
+	struct Created {
+		uint32_t id = 0, cell = 0, base = 0;  // cell: the worldspace for objects outside
+		float pos[3]{}, rot[3]{};              // game units, radians
+		uint32_t flags = 0;                    // record flags, when the save holds them
+	};
+	std::vector<Created> created;
 	size_t changeForms = 0;
 	size_t unreadable = 0;  // reference change forms whose flags could not be read
 };

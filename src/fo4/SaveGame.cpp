@@ -154,8 +154,9 @@ std::optional<SaveGame> readSave(const std::filesystem::path& path, std::string*
 			const uint8_t* data = bytes.data() + r.o;
 			r.o += length;
 			++s.changeForms;
-			// Placed objects (REFR, type 0) whose flags changed; not ones made in game.
-			if ((typeByte & 0x3F) != 0 || !(changeFlags & kChangeFormFlags) || !id || (id >> 24) == 0xFF)
+			// Placed objects (REFR, type 0): made in game, or whose flags changed.
+			const bool made = id && (id >> 24) == 0xFF;
+			if ((typeByte & 0x3F) != 0 || !id || (!made && !(changeFlags & kChangeFormFlags)))
 				continue;
 			std::span<const uint8_t> body(data, length);
 			if (uncompressed) {
@@ -168,8 +169,26 @@ std::optional<SaveGame> readSave(const std::filesystem::path& path, std::string*
 				body = raw;
 			}
 			// The position block before the flags: cell + position + rotation (27 bytes), with
-			// the original worldspace and cell when promoted or moved to another cell (34).
+			// the original worldspace and cell when promoted or moved to another cell (34); for
+			// an object made in game, its base object after a byte (31).
 			size_t skip = 0;
+			if (made) {
+				if (body.size() < 31) {
+					++s.unreadable;
+					continue;
+				}
+				SaveGame::Created c;
+				c.id = id;
+				c.cell = refId(body.data());
+				std::memcpy(c.pos, body.data() + 3, 12);
+				std::memcpy(c.rot, body.data() + 15, 12);
+				c.base = refId(body.data() + 28);
+				if ((changeFlags & kChangeFormFlags) && body.size() >= 35)
+					std::memcpy(&c.flags, body.data() + 31, 4);
+				if (c.cell && c.base)
+					s.created.push_back(c);
+				continue;
+			}
 			if (changeFlags & (kRefrPromoted | kRefrCellChanged))
 				skip = 34;
 			else if (changeFlags & (kRefrMove | kRefrHavokMove))

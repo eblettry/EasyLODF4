@@ -8,6 +8,7 @@
 #include "TerrainTile.h"
 #include "ObjectLod.h"
 #include "SaveGame.h"
+#include "esp/Format.h"
 #include "esp/LoadOrder.h"
 #include "material/Material.h"
 #include "util/Files.h"
@@ -42,7 +43,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "0.4.0-fo4-save";
+constexpr const char* kVersion = "0.5.0-fo4-settlements";
 constexpr const char* kMarker = "lodlite-fo4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\lodlite_canary_pink.dds";
 
@@ -74,10 +75,10 @@ std::vector<uint8_t> pinkDds()
 
 struct Options {
 	fs::path game, plugins, iniDir, out, zip, extractList, save;
-	bool noSave = false;
+	bool noSave = false, noSettlements = false;
 	std::vector<std::string> worlds;  // lower-case editor IDs; empty: all
 	unsigned threads = 0;
-	bool noZip = false, pause = false, canary = false, canaryGenerated = false, noTerrain = false, noObjects = false, noGenerated = false;
+	bool noZip = false, pause = false, canary = false, canaryGenerated = false, canaryBuilt = false, noTerrain = false, noObjects = false, noGenerated = false;
 };
 
 void usage()
@@ -90,6 +91,7 @@ void usage()
 		"  --ini-dir <dir>     folder of Fallout4.ini (default: Documents\\My Games\\Fallout4)\n"
 		"  --save <file.fos>   build for the quest state of this save (default: the newest one in Saves)\n"
 		"  --no-save           read no save: quest-switched objects as the plugins say\n"
+		"  --no-settlements    leave out what you built in settlements (read from the save)\n"
 		"  --out <dir>         output folder (default: \"lodlite FO4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
@@ -100,6 +102,7 @@ void usage()
 		"  --no-terrain        leave out terrain LOD;  --no-objects  leave out object LOD\n"
 		"  --no-generated      no generated LOD models for large objects that have none\n"
 		"  --canary-generated  normal build, but generated LOD models are drawn pink\n"
+		"  --canary-settlements normal build, but what you built in settlements is drawn pink\n"
 		"  --canary            test build: every generated tile is drawn bright pink, to check in game\n"
 		"                      that the game uses this output (default output: \"lodlite FO4 Canary\")\n\n"
 		"Install the .zip as a mod in Vortex (drag it onto the Mods page), or copy the output\n"
@@ -406,25 +409,50 @@ int run(const Options& opt, FILE* log)
 			std::string err;
 			if (auto sg = fo4::readSave(save, &err)) {
 				// The save's FormIDs are in its own load order: map them through plugin names.
-				std::unordered_map<uint32_t, uint32_t> flags;
-				size_t unmapped = 0;
-				for (const auto& [id, f] : sg->refFlags) {
+				auto mapId = [&](uint32_t id) -> uint32_t {
 					const bool light = (id >> 24) == 0xFE;
 					const size_t index = light ? (id >> 12) & 0xFFF : id >> 24;
 					const auto& names = light ? sg->lightPlugins : sg->fullPlugins;
 					const int e = index < names.size() ? lo.find(names[index]) : -1;
-					if (e < 0) {
-						++unmapped;
-						continue;
-					}
+					if (e < 0)
+						return 0;
 					const auto& entry = lo.entry(static_cast<size_t>(e));
 					const uint32_t local = light ? id & 0xFFF : id & 0xFFFFFF;
-					flags[entry.plugin.isLight() ? 0xFE000000u | (uint32_t(entry.slot) << 12) | (local & 0xFFF) : (uint32_t(entry.slot) << 24) | local] = f;
+					return entry.plugin.isLight() ? 0xFE000000u | (uint32_t(entry.slot) << 12) | (local & 0xFFF) : (uint32_t(entry.slot) << 24) | local;
+				};
+				std::unordered_map<uint32_t, uint32_t> flags;
+				size_t unmapped = 0;
+				for (const auto& [id, f] : sg->refFlags) {
+					if (const uint32_t g = mapId(id))
+						flags[g] = f;
+					else
+						++unmapped;
 				}
 				const size_t changed = world::applyCurrentFlags(*model, flags);
+				// What the player built: objects made in game, outside, whose base object is one
+				// LOD can draw (not dropped items, actors, ...), neither scrapped nor disabled.
+				size_t builtObjects = 0;
+				if (!opt.noSettlements)
+					for (const auto& c : sg->created) {
+						const uint32_t world = mapId(c.cell), base = mapId(c.base);
+						auto wit = model->worlds.find(world);
+						auto bit = model->bases.find(base);
+						if (wit == model->worlds.end() || bit == model->bases.end() || (c.flags & (esp::RecFlag::Deleted | esp::RecFlag::InitiallyDisabled)))
+							continue;
+						world::Placement p;
+						p.base = base;
+						std::copy(std::begin(c.pos), std::end(c.pos), p.pos.begin());
+						std::copy(std::begin(c.rot), std::end(c.rot), p.rot.begin());
+						p.flags = c.flags;
+						p.built = true;
+						wit->second.refs.emplace(c.id, p);
+						++builtObjects;
+					}
 				currentState = true;
 				say(std::format("save: {} ({}, save {}, {}): LOD follows its quest state and scrapping ({} placed objects differ from the plugins)", pathU8(save.filename()),
 					sg->player, sg->saveNumber, sg->location, changed));
+				if (builtObjects)
+					say(std::format("save: {} objects built in settlements", builtObjects));
 				if (unmapped || sg->unreadable)
 					std::fprintf(log, "  save: %zu changes from plugins no longer loaded, %zu unreadable\n", unmapped, sg->unreadable);
 			} else
@@ -481,6 +509,9 @@ int run(const Options& opt, FILE* log)
 				oo.diffuseOverride = kCanaryTexture;
 			if (opt.canaryGenerated)
 				oo.generatedDiffuseOverride = kCanaryTexture;
+			if (opt.canaryBuilt)
+				oo.builtDiffuseOverride = kCanaryTexture;
+			oo.settlements = !opt.noSettlements;
 			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
 			if (st.tiles) {
 				say(std::format("{}: objects: {} placed statics, {} tiles, {} shapes, {} triangles ({:.1f} s)", w.editorId, st.refs, st.tiles, st.shapes,
@@ -498,6 +529,8 @@ int run(const Options& opt, FILE* log)
 					std::fprintf(log, "    missing texture %s (%zu LOD model parts)\n", t.c_str(), n);
 				for (auto& [m, n] : st.missingMaterials)
 					std::fprintf(log, "    missing material %s (%zu shapes use their own textures instead)\n", m.c_str(), n);
+				if (st.builtPlacements)
+					say(std::format("  {} pieces you built in settlements drawn with generated LOD models", st.builtPlacements));
 				if (st.generatedPlacements)
 					say(std::format("  {} large objects without a LOD model drawn with generated ones ({} models made, {} full models with nothing solid to keep)",
 						st.generatedPlacements, st.generatedModels, st.generatedEmpty));
@@ -508,11 +541,12 @@ int run(const Options& opt, FILE* log)
 	}
 	if (!built && !objectTiles)
 		throw std::runtime_error("no LOD tiles written (no worldspace with LOD settings and anything to draw)");
-	if (opt.canary || opt.canaryGenerated) {
+	if (opt.canary || opt.canaryGenerated || opt.canaryBuilt) {
 		files[kCanaryTexture] = pinkDds();
 		emit(files);
-		say(opt.canary ? "CANARY build: everything distant from this output is drawn pink. Remove it after the test."
-					   : "CANARY build: the generated LOD models are drawn pink, the rest as normal. Remove it after the test.");
+		say(opt.canary			? "CANARY build: everything distant from this output is drawn pink. Remove it after the test."
+			: opt.canaryBuilt	? "CANARY build: what you built in settlements is drawn pink, the rest as normal. Remove it after the test."
+								: "CANARY build: the generated LOD models are drawn pink, the rest as normal. Remove it after the test.");
 	}
 
 	const std::string readme = std::format(
@@ -521,7 +555,8 @@ int run(const Options& opt, FILE* log)
 		"Install as a mod with priority over other LOD mods (it replaces their terrain and object LOD\n"
 		"tiles). Regenerate after changing mods that edit landscape or place objects with LOD.\n",
 		opt.canary ? "CANARY TEST BUILD: everything is drawn pink. Uninstall after the test.\n\n"
-		: opt.canaryGenerated ? "CANARY TEST BUILD: generated LOD models are drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
+		: opt.canaryGenerated ? "CANARY TEST BUILD: generated LOD models are drawn pink. Uninstall after the test.\n\n"
+		: opt.canaryBuilt	  ? "CANARY TEST BUILD: what you built in settlements is drawn pink. Uninstall after the test.\n\n" : "", kVersion, data.plugins().size(), built, objectTiles);
 	{
 		auto f = createFile(opt.out / kMarker);
 		f << readme;
@@ -575,6 +610,8 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.save = u8path(value());
 		else if (a == "--no-save")
 			opt.noSave = true;
+		else if (a == "--no-settlements")
+			opt.noSettlements = true;
 		else if (a == "--out")
 			opt.out = u8path(value());
 		else if (a == "--zip")
@@ -591,6 +628,8 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.noGenerated = true;
 		else if (a == "--canary-generated")
 			opt.canaryGenerated = true;
+		else if (a == "--canary-settlements")
+			opt.canaryBuilt = true;
 		else if (a == "--canary")
 			opt.canary = true;
 		else if (a == "--world")
@@ -606,7 +645,7 @@ int main([[maybe_unused]] int argc, char** argv)
 		}
 	}
 	if (opt.out.empty())
-		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : "lodlite FO4 Output");
+		opt.out = programDir(argv[0]) / (!opt.extractList.empty() ? "lodlite FO4 Extract" : opt.canary ? "lodlite FO4 Canary" : opt.canaryGenerated ? "lodlite FO4 Canary Generated" : opt.canaryBuilt ? "lodlite FO4 Canary Settlements" : "lodlite FO4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 
