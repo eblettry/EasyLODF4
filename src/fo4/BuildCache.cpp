@@ -1,5 +1,9 @@
 #include "BuildCache.h"
 
+#include <unordered_set>
+#include <cctype>
+#include <limits>
+
 #include "util/Files.h"
 
 #include <algorithm>
@@ -277,13 +281,27 @@ std::vector<std::string> BuildCache::files() const
 	return v;
 }
 
+void BuildCache::adopt(const std::string& path)
+{
+	std::lock_guard lock(mutex_);
+	previous_.try_emplace(path, Entry{0, std::numeric_limits<uint64_t>::max()});
+}
+
 size_t BuildCache::finish()
 {
 	std::lock_guard lock(mutex_);
 	size_t deleted = 0;
 	std::error_code ec;
+	// Windows file names ignore case: a file built again under another case is the same file.
+	auto folded = [](std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+		return s;
+	};
+	std::unordered_set<std::string> made;
+	for (const auto& [path, e] : current_)
+		made.insert(folded(path));
 	for (const auto& [path, e] : previous_)
-		if (!current_.contains(path) && fs::remove(target(out_, path), ec))
+		if (!made.contains(folded(path)) && fs::remove(target(out_, path), ec))
 			++deleted;
 	fs::create_directories(dir_, ec);
 	{

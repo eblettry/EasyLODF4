@@ -83,6 +83,9 @@ public:
 	// Deletes what the last build wrote and this one did not, and saves the cache.
 	// Returns the number of files deleted.
 	size_t finish();
+	// A file already in the folder that the last build (unknown to the cache) made: overwritten in
+	// place if built again (an installed mod's hardlinks stay intact), removed at the end if not.
+	void adopt(const std::string& path);
 
 private:
 	std::filesystem::path dir_, out_;

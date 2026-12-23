@@ -48,7 +48,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.1.1";
+constexpr const char* kVersion = "1.1.2";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -164,21 +164,27 @@ bool useConsole()
 #endif
 }
 
-// Clears an output folder we made before (unless a rebuild builds on it); refuses any other
-// non-empty folder. Ours: the marker of a build, or the readme of its zip (an installed mod).
-void prepareOutput(const fs::path& out, bool clear)
+// Checks the output folder: empty, or made by us (the marker of a build, or the readme of its zip:
+// an installed mod); refuses any other. Nothing is deleted up front: files are overwritten in
+// place, so a mod manager's hardlinks to them stay intact, and what a build no longer makes is
+// removed at the end. Without a cache for the folder, the files already in it are adopted for that.
+void prepareOutput(const fs::path& out, fo4::BuildCache& cache)
 {
 	std::error_code ec;
 	if (fs::exists(out, ec) && !fs::is_empty(out, ec)) {
 		if (!fs::exists(out / kMarker, ec) && !fs::exists(out / "EasyLODF4-readme.txt", ec))
 			throw std::runtime_error("output folder " + pathU8(out) + " is not empty and was not made by EasyLODF4: choose another --out");
-		for (const char* sub : {"meshes", "textures"}) {
-			if (!clear)
-				break;
-			fs::remove_all(out / sub, ec);
-			if (ec)
-				throw std::runtime_error("cannot clear " + pathU8(out / sub) + ": " + ec.message());
-		}
+		if (!cache.incremental())
+			for (const char* sub : {"meshes", "textures"}) {
+				if (!fs::is_directory(out / sub, ec))
+					continue;
+				for (auto it = fs::recursive_directory_iterator(out / sub, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+					if (it->is_regular_file(ec)) {
+						std::string rel = pathU8(fs::relative(it->path(), out, ec));
+						std::replace(rel.begin(), rel.end(), '/', '\\');
+						cache.adopt(rel);
+					}
+			}
 	}
 	fs::create_directories(out, ec);
 }
@@ -420,7 +426,7 @@ int run(const Options& opt, FILE* log)
 	for (const auto& w : opt.worlds)
 		settings.str(w);
 	fo4::BuildCache cache(opt.cacheDir, opt.out, settings.h, opt.full);
-	prepareOutput(opt.out, !cache.incremental());
+	prepareOutput(opt.out, cache);
 	if (cache.incremental())
 		say("update: building on the last build of this folder (only what changed is rebuilt; --full rebuilds everything)");
 	// Files go to the output folder as each world finishes: object LOD of a whole load order is too
@@ -672,13 +678,13 @@ int run(const Options& opt, FILE* log)
 		finishFile(f, opt.out / kMarker);
 	}
 	const size_t removed = cache.finish();
-	if (cache.incremental()) {
+	if (cache.incremental())
 		say(std::format("written: {} ({} files updated, {} unchanged, {} no longer needed removed)", pathU8(opt.out), written, cache.keptCount(), removed));
-		if (opt.noZip && (cache.newCount() || removed))
-			say(std::format("  {} new and {} removed files: if this folder is an installed mod, deploy mods in your mod manager so the game sees them "
-							"(changed files show up without it with Vortex's default hardlink deployment)", cache.newCount(), removed));
-	} else
-		say(std::format("written: {} ({} files)", pathU8(opt.out), written));
+	else
+		say(std::format("written: {} ({} files{})", pathU8(opt.out), written, removed ? std::format(", {} left from an earlier build removed", removed) : ""));
+	if (opt.noZip && (cache.incremental() || removed) && (cache.newCount() || removed))
+		say(std::format("  {} new and {} removed files: if this folder is an installed mod, deploy mods in your mod manager so the game sees them "
+						"(changed files show up without it with Vortex's default hardlink deployment)", cache.newCount(), removed));
 	if (!opt.noZip) {
 		say("writing the zip...");
 		ZipWriter zipFile(opt.zip);
