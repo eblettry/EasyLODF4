@@ -52,7 +52,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.2.1";
+constexpr const char* kVersion = "1.2.2";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -115,7 +115,7 @@ void usage()
 		"                      --out \"<the installed mod's folder>\" --no-zip updates it in place\n"
 		"  --full              rebuild everything (ignore what the last build of the folder made)\n"
 		"  --update            update the installed mod with the window's settings (what the F4SE plugin\n"
-		"                      runs after a save); --background: at low CPU and disk priority\n"
+		"                      runs after a save); --background: at below-normal priority\n"
 		"  --cache <dir>       where that is remembered (default: \"EasyLODF4 Cache\" next to the program)\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
 		"  --threads <n>       worker threads (default: one per core)\n"
@@ -954,7 +954,9 @@ int buildAll(Options opt, const fs::path& exeDir)
 		}
 	} unlock{lock};
 	if (opt.background)
-		SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);  // low CPU and disk priority
+		// below the game, but not Windows' background mode: that throttles disk access and trims
+		// memory so hard that an update took minutes instead of seconds while the game ran
+		SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
 	else if (opt.noZip && gameRunning())
 		throw std::runtime_error("Fallout 4 is running: quit it before building into the installed mod (the game crashes if a LOD file it is "
 								 "loading is rewritten). While you play, the F4SE plugin's background updates handle this.");

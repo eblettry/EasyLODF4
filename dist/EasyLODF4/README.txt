@@ -116,7 +116,7 @@ Updating while you play (F4SE plugin)
      in Vortex once.
   From then on, when the game starts (to pick up load order changes) and after you save
   (settlement building, scrapping, quest progress), the plugin runs an update in the
-  background: at low CPU and disk priority, on half the cores, at most once every 3 minutes.
+  background: at below-normal priority, on half the cores, at most once every 3 minutes.
   An update is held next to the mod's folder ("<mod folder>.easylodf4-pending") and copied
   into the mod only when the game cannot be reading LOD: when the game starts and just before
   a save loads. So new LOD shows after your next save load or game start. New files (not just

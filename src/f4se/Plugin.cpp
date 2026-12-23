@@ -1,6 +1,6 @@
 // EasyLODF4's F4SE plugin: keeps the installed EasyLODF4 mod up to date while you play. When the
 // game starts (load order changes) and after each save (settlement building, scrapping, quest
-// progress) it starts "EasyLODF4.exe --update" in the background, at low CPU and disk priority,
+// progress) it starts "EasyLODF4.exe --update" in the background, at below-normal priority,
 // at most once every few minutes. The program rebuilds only what changed, with the settings of its
 // window, into a holding folder; the plugin copies that into the mod when the game cannot be reading
 // LOD (it starts, or a save is about to load), so the game never loads a file being rewritten.
@@ -83,7 +83,7 @@ enum : std::uint32_t {
 	kMessageGameDataReady,
 };
 
-constexpr std::uint32_t kPluginVersion = 0x01020100;  // 1.2.1
+constexpr std::uint32_t kPluginVersion = 0x01020200;  // 1.2.2
 
 // ---- settings and log ----
 
@@ -293,7 +293,7 @@ void onMessage(F4SEMessagingInterface::Message* msg)
 bool load(const F4SEInterface* f4se)
 {
 	readSettings();
-	log("EasyLODF4 plugin 1.2.1 (F4SE " + std::to_string(f4se->f4seVersion >> 24) + "." + std::to_string((f4se->f4seVersion >> 16) & 0xFF) + "." +
+	log("EasyLODF4 plugin 1.2.2 (F4SE " + std::to_string(f4se->f4seVersion >> 24) + "." + std::to_string((f4se->f4seVersion >> 16) & 0xFF) + "." +
 		std::to_string((f4se->f4seVersion >> 4) & 0xFFF) + ", game " + std::to_string(f4se->runtimeVersion >> 24) + "." +
 		std::to_string((f4se->runtimeVersion >> 16) & 0xFF) + "." + std::to_string((f4se->runtimeVersion >> 4) & 0xFFF) + ")");
 	if (f4se->isEditor)
