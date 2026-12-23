@@ -4,6 +4,7 @@
 // game already has, and the object .bto tiles of its LOD-bearing statics (fo4/ObjectLod), written
 // to an output folder and a .zip to install as a mod. Textures are not generated: terrain tiles use
 // the installed terrain LOD textures, object tiles each LOD model's own textures.
+#include "BuildCache.h"
 #include "LodSettings.h"
 #include "TerrainTile.h"
 #include "ObjectLod.h"
@@ -47,7 +48,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.0.0";
+constexpr const char* kVersion = "1.1.0";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -106,6 +107,10 @@ void usage()
 		"                      default 512; 0: no sheet, each object its own full textures)\n"
 		"  --out <dir>         output folder (default: \"EasyLODF4 Output\" next to the program)\n"
 		"  --zip <file>        output archive (default: <out>.zip); --no-zip to skip it\n"
+		"                      A rebuild of the same folder (and settings) redoes only what changed:\n"
+		"                      --out \"<the installed mod's folder>\" --no-zip updates it in place\n"
+		"  --full              rebuild everything (ignore what the last build of the folder made)\n"
+		"  --cache <dir>       where that is remembered (default: \"EasyLODF4 Cache\" next to the program)\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
 		"  --threads <n>       worker threads (default: one per core)\n"
 		"  --extract <list>    copy the game files named in <list> (one Data path per line, a trailing\n"
@@ -159,14 +164,17 @@ bool useConsole()
 #endif
 }
 
-// Clears an output folder we made before; refuses any other non-empty folder.
-void prepareOutput(const fs::path& out)
+// Clears an output folder we made before (unless a rebuild builds on it); refuses any other
+// non-empty folder. Ours: the marker of a build, or the readme of its zip (an installed mod).
+void prepareOutput(const fs::path& out, bool clear)
 {
 	std::error_code ec;
 	if (fs::exists(out, ec) && !fs::is_empty(out, ec)) {
-		if (!fs::exists(out / kMarker, ec))
+		if (!fs::exists(out / kMarker, ec) && !fs::exists(out / "EasyLODF4-readme.txt", ec))
 			throw std::runtime_error("output folder " + pathU8(out) + " is not empty and was not made by EasyLODF4: choose another --out");
 		for (const char* sub : {"meshes", "textures"}) {
+			if (!clear)
+				break;
 			fs::remove_all(out / sub, ec);
 			if (ec)
 				throw std::runtime_error("cannot clear " + pathU8(out / sub) + ": " + ec.message());
@@ -402,23 +410,34 @@ int run(const Options& opt, FILE* log)
 	for (auto& p : loadProblems)
 		say("  note: " + p);
 
-	prepareOutput(opt.out);
-	// Files go to the output folder and the zip as each world finishes: object LOD of a whole load
-	// order is too large to hold in memory until the end.
-	std::optional<ZipWriter> zip;
-	if (!opt.noZip)
-		zip.emplace(opt.zip);
+	// What changes what a file looks like: a different value rebuilds everything. (What is placed,
+	// the save, the mods' files: compared file by file.)
+	fo4::Hasher settings;
+	settings.str(kVersion);
+	settings.add(opt.lodDetail), settings.add(opt.atlasTile), settings.add(opt.noGenerated), settings.add(opt.noGrass), settings.add(opt.grassDebris);
+	settings.add(opt.noCarpet), settings.add(opt.grassSpacing), settings.add(opt.grassFullness), settings.add(opt.grassHeight);
+	settings.add(opt.canary), settings.add(opt.canaryGenerated), settings.add(opt.canaryBuilt), settings.add(opt.canaryGrass);
+	for (const auto& w : opt.worlds)
+		settings.str(w);
+	fo4::BuildCache cache(opt.cacheDir, opt.out, settings.h, opt.full);
+	prepareOutput(opt.out, !cache.incremental());
+	if (cache.incremental())
+		say("update: building on the last build of this folder (only what changed is rebuilt; --full rebuilds everything)");
+	// Files go to the output folder as each world finishes: object LOD of a whole load order is too
+	// large to hold in memory until the end. A file the last build wrote from the same inputs is kept.
 	size_t written = 0;
 	auto emit = [&](std::map<std::string, std::vector<uint8_t>>& files) {
 		for (auto& [path, bytes] : files) {
+			const uint64_t h = cache.inputDigest(path).value_or(fo4::hashBytes(bytes.data(), bytes.size()));
+			if (cache.unchanged(path, h))
+				continue;
 			std::string rel = path;  // Data paths are backslash-separated; '/' works on every platform
 			std::replace(rel.begin(), rel.end(), '\\', '/');
 			const fs::path target = opt.out / u8path(rel);
 			auto f = createFile(target, true);
 			f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 			finishFile(f, target);
-			if (zip)
-				zip->add(rel, bytes);
+			cache.written(path, h, bytes.size());
 			++written;
 		}
 		files.clear();
@@ -560,6 +579,7 @@ int run(const Options& opt, FILE* log)
 			oo.grass.debris = opt.grassDebris;
 			oo.grass.carpet = !opt.noCarpet;
 			oo.atlasTile = opt.atlasTile;
+			oo.cache = &cache;
 			fo4::applyLodDetail(oo.autoLod, opt.lodDetail);
 			if (!opt.canary)
 				std::fprintf(log, "%s: large object detail %s, texture sheet %s\n", w.editorId.c_str(),
@@ -571,9 +591,13 @@ int run(const Options& opt, FILE* log)
 			if (opt.canaryGrass)
 				oo.grass.diffuseOverride = kCanaryTexture;
 			auto objects = fo4::buildObjectLod(*model, w.id, w.editorId, *tree, data, oo, st);
-			if (st.tiles) {
-				say(std::format("{}: objects: {} placed statics, {} tiles, {} shapes, {} triangles ({:.1f} s)", w.editorId, st.refs, st.tiles, st.shapes,
-					st.triangles, seconds()));
+			if (st.tiles || st.keptTiles) {
+				if (st.keptTiles)
+					say(std::format("{}: objects: {} placed statics, {} tiles rebuilt ({} shapes, {} triangles), {} unchanged ({:.1f} s)", w.editorId, st.refs,
+						st.tiles, st.shapes, st.triangles, st.keptTiles, seconds()));
+				else
+					say(std::format("{}: objects: {} placed statics, {} tiles, {} shapes, {} triangles ({:.1f} s)", w.editorId, st.refs, st.tiles, st.shapes,
+						st.triangles, seconds()));
 				size_t missingPlacements = 0;
 				for (auto& [m, n] : st.missingModels)
 					missingPlacements += n;
@@ -598,8 +622,9 @@ int run(const Options& opt, FILE* log)
 				if (st.upgradedPlacements)
 					say(std::format("  {} large objects drawn with models made from their full models nearby (instead of their own LOD models)", st.upgradedPlacements));
 				if (st.atlasPages)
-					say(std::format("  texture sheet: {} textures on {} pages ({} MB; up to {} pixels each){}", st.atlasTextures, st.atlasPages,
-						(st.atlasBytes + 524288) / 1048576, opt.atlasTile, st.atlasUnreadable ? std::format(", {} unreadable textures kept their own", st.atlasUnreadable) : ""));
+					say(std::format("  texture sheet: {} textures on {} pages ({} MB{}; up to {} pixels each){}", st.atlasTextures, st.atlasPages,
+						(st.atlasBytes + 524288) / 1048576, st.atlasKeptPages ? std::format(" painted, {} pages kept as they were", st.atlasKeptPages) : "", opt.atlasTile,
+						st.atlasUnreadable ? std::format(", {} unreadable textures kept their own", st.atlasUnreadable) : ""));
 				if (st.grassCards)
 					say(std::format("  {} grass billboards of {} kinds of grass ({} rubble/debris kinds left out), {} grass carpet patches", st.grassCards, st.grassKinds,
 						st.grassDebrisKinds, st.grassCarpet));
@@ -616,7 +641,7 @@ int run(const Options& opt, FILE* log)
 						st.generatedPlacements, st.generatedModels, st.generatedEmpty));
 				for (const auto& m : st.emptyModels)
 					std::fprintf(log, "    full model %s: nothing to keep for LOD (only see-through, decal or unreadable surfaces)\n", m.c_str());
-				objectTiles += st.tiles;
+				objectTiles += st.tiles + st.keptTiles;
 				emit(objects);
 			}
 		}
@@ -646,8 +671,26 @@ int run(const Options& opt, FILE* log)
 		f << readme;
 		finishFile(f, opt.out / kMarker);
 	}
-	say(std::format("written: {} ({} files)", pathU8(opt.out), written));
-	if (zip) {
+	const size_t removed = cache.finish();
+	if (cache.incremental()) {
+		say(std::format("written: {} ({} files updated, {} unchanged, {} no longer needed removed)", pathU8(opt.out), written, cache.keptCount(), removed));
+		if (opt.noZip && (cache.newCount() || removed))
+			say(std::format("  {} new and {} removed files: if this folder is an installed mod, deploy mods in your mod manager so the game sees them "
+							"(changed files show up without it with Vortex's default hardlink deployment)", cache.newCount(), removed));
+	} else
+		say(std::format("written: {} ({} files)", pathU8(opt.out), written));
+	if (!opt.noZip) {
+		say("writing the zip...");
+		ZipWriter zipFile(opt.zip);
+		auto* zip = &zipFile;
+		for (const std::string& path : cache.files()) {
+			std::string rel = path;
+			std::replace(rel.begin(), rel.end(), '\\', '/');
+			auto bytes = readBytes(opt.out / u8path(rel));
+			if (!bytes)
+				throw std::runtime_error("cannot read back " + pathU8(opt.out / u8path(rel)));
+			zip->add(rel, *bytes);
+		}
 		zip->add("EasyLODF4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
 		zip->finish();
 		say("checking the zip...");
@@ -738,6 +781,10 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.zip = u8path(value());
 		else if (a == "--no-zip")
 			opt.noZip = true;
+		else if (a == "--full")
+			opt.full = true;
+		else if (a == "--cache")
+			opt.cacheDir = u8path(value());
 		else if (a == "--extract")
 			opt.extractList = u8path(value());
 		else if (a == "--no-terrain")
@@ -782,6 +829,8 @@ int buildAll(Options opt, const fs::path& exeDir)
 		opt.out = exeDir / (!opt.extractList.empty() ? "EasyLODF4 Extract" : opt.canary ? "EasyLODF4 Canary" : opt.canaryGenerated ? "EasyLODF4 Canary Generated" : opt.canaryBuilt ? "EasyLODF4 Canary Settlements" : opt.canaryGrass ? "EasyLODF4 Canary Grass" : "EasyLODF4 Output");
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
+	if (opt.cacheDir.empty())
+		opt.cacheDir = exeDir / "EasyLODF4 Cache";
 
 	int rc = 1;
 	const fs::path logPath = fs::path(opt.out).concat(".log");

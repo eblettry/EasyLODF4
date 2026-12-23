@@ -1,4 +1,4 @@
-EasyLODF4 1.0 - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
+EasyLODF4 1.1 - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
 ===============================================================================================================================
 
 How to use it
@@ -93,6 +93,20 @@ How to use
   4. Give the mod priority over other mods that ship LOD meshes (meshes\terrain\...).
   Rerun and reinstall after changing mods that edit landscape or place objects.
   Only terrain, or only objects: EasyLODF4.exe --no-objects  /  --no-terrain
+
+Updating (only what changed)
+  A rebuild redoes only what changed since the last build of the same folder with the same
+  settings: new settlement builds, scrapping, quest progress, a mod added or updated. The
+  rest is kept as it is, so an update after a play session takes seconds to a minute instead
+  of a full build. What was built is remembered in "EasyLODF4 Cache" next to the program.
+  Easiest with Vortex: after installing the zip once, put the installed mod's folder in
+  "Update the installed mod's folder" (Browse..., then pick the EasyLODF4 mod in Vortex's
+  staging folder: in Vortex, right-click the mod -> Open in File Manager). Later builds then
+  update that folder in place, with no zip to install again. Changed files show up in game
+  right away with Vortex's default (hardlink) deployment; when the log says files were added
+  or removed, press Deploy in Vortex once.
+  Changing a setting (detail, sheet size, grass) or the program version rebuilds everything.
+  "Rebuild all" (or --full) ignores what was built before.
 
 Checking that the game uses the output (canary test)
   To check that the game really draws EasyLODF4's tiles:

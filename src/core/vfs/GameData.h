@@ -59,6 +59,7 @@ private:
 	std::filesystem::path dataDir_;
 	std::vector<std::pair<std::string, std::filesystem::path>> plugins_;
 	std::vector<Ba2> archives_;                           // load order
+	std::vector<uint64_t> archiveStamps_;                 // each archive's size and time (a mod update changes them)
 	std::unordered_map<std::string, Loose> loose_;        // normalized Data path
 	std::unordered_map<std::string, uint32_t> archived_;  // normalized Data path -> winning archive
 };

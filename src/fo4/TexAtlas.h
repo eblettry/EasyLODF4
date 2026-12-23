@@ -37,8 +37,16 @@ struct TexSlot {
 	std::array<float, 4> rect{};  // u0, v0, u1, v1 of the texture (without the gutter) in its page
 };
 
+// Where each texture went in a worldspace's sheet, with a digest of its files' stamps: a rebuild
+// keeps these slots and pages and adds what is new on new pages.
+struct AtlasLayout {
+	uint32_t tile = 0, pages = 0;
+	std::map<TexKey, std::pair<TexSlot, uint64_t>> slots;
+};
+
 struct TexAtlasStats {
 	size_t textures = 0, pages = 0, unreadable = 0;
+	size_t keptPages = 0;  // pages of the previous layout kept as they are (not painted again)
 	std::vector<std::string> unreadablePaths;
 	uint64_t bytes = 0;  // of the pages written
 };
@@ -49,7 +57,11 @@ public:
 	TexAtlas(const vfs::AssetSource& assets, uint32_t maxTile, std::string folder, unsigned threads, uint32_t pageSize = 4096);
 
 	// Places and paints every key whose diffuse texture can be read; the pages go into 'out'.
-	void build(const std::set<TexKey>& keys, std::map<std::string, std::vector<uint8_t>>& out);
+	// previous: the last build's layout; its slots whose files did not change are kept, with
+	// their pages (not painted again, not in 'out'), and the other keys go on new pages after them
+	// (unless most of it is no longer used: then everything is placed again).
+	void build(const std::set<TexKey>& keys, std::map<std::string, std::vector<uint8_t>>& out, const AtlasLayout* previous = nullptr);
+	const AtlasLayout& layout() const { return layout_; }
 
 	const TexSlot* find(const TexKey& key) const;
 	// A UV of the source, within one repeat, in its slot.
@@ -66,6 +78,7 @@ private:
 	std::string folder_;
 	unsigned threads_;
 	std::map<TexKey, TexSlot> slots_;
+	AtlasLayout layout_;
 	TexAtlasStats stats_;
 };
 

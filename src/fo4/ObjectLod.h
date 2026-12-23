@@ -22,6 +22,8 @@
 
 namespace lodlite::fo4 {
 
+class BuildCache;
+
 struct ObjectLodStats {
 	size_t refs = 0;            // statics placed in at least one tile: references, and parts of static collections
 	size_t tiles = 0;           // tiles written
@@ -36,6 +38,7 @@ struct ObjectLodStats {
 	size_t swappedPlacements = 0, swapCombinations = 0;
 	size_t swapRebuiltPlacements = 0;  // recoloured objects whose own LOD models the swap misses: made from their full models  // placed with material swaps (recoloured), distinct swap sets                  // grayscale-to-palette textures baked to their colours (outside the sheet)            // objects with their own LOD models drawn with generated ones nearby
 	size_t atlasTextures = 0, atlasPages = 0, atlasUnreadable = 0;  // the texture sheet
+	size_t atlasKeptPages = 0, keptTiles = 0;  // kept from the last build
 	uint64_t atlasBytes = 0;
 	size_t grassCards = 0, grassKinds = 0;    // grass billboards placed, kinds of grass drawn
 	size_t grassDebrisKinds = 0;              // kinds left out as debris (GrassLodOptions::debris)
@@ -130,6 +133,9 @@ struct ObjectLodOptions {
 	GrassLodOptions grass;
 	// The texture sheet: largest slot a texture gets (0: no sheet, every texture its own).
 	uint32_t atlasTile = 512;
+	// What the last build made: tiles whose inputs did not change are kept (not built, not in the
+	// result), and so are texture sheet pages and baked textures. nullptr: build everything.
+	BuildCache* cache = nullptr;
 };
 
 // Tiles of the worldspace, by Data path (meshes\terrain\<world>\objects\<world>.L.x.y.bto).

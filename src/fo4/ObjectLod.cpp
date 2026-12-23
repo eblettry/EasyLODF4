@@ -1,6 +1,7 @@
 #include "ObjectLod.h"
 
 #include "AutoLod.h"
+#include "BuildCache.h"
 #include "GrassAtlas.h"
 #include "TexAtlas.h"
 #include "esp/Format.h"
@@ -9,6 +10,7 @@
 #include "util/Parallel.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <array>
 #include <cmath>
@@ -143,12 +145,96 @@ std::string swapKey(std::string_view stored)
 	return p;
 }
 
+// The files a model is being made from (on this thread), for the build cache.
+thread_local std::vector<std::string>* tDeps = nullptr;
+void dependsOn(const std::string& path)
+{
+	if (tDeps)
+		tDeps->push_back(path);
+}
+
+uint64_t swapDigest(const Swap& s)
+{
+	std::vector<std::pair<std::string, std::pair<std::string, float>>> m(s.materials.begin(), s.materials.end());
+	std::sort(m.begin(), m.end());
+	Hasher h;
+	for (const auto& [from, to] : m) {
+		h.str(from);
+		h.str(to.first);
+		h.add(to.second);
+	}
+	h.add(s.colorIndex);
+	return h.h;
+}
+
 // Parsed LOD models, shared between threads.
 class Models {
 public:
 	Models(const vfs::AssetSource& assets, ObjectLodStats& stats, std::mutex& statsMutex, const lod::AutoLodConfig& autoLod,
-		const std::vector<Swap>& swaps)
-		: assets_(assets), stats_(stats), statsMutex_(statsMutex), autoLod_(autoLod), swaps_(swaps) {}
+		const std::vector<Swap>& swaps, BuildCache* cache)
+		: assets_(assets), stats_(stats), statsMutex_(statsMutex), autoLod_(autoLod), swaps_(swaps), cache_(cache)
+	{
+		for (const Swap& s : swaps_)
+			swapDigests_.push_back(swapDigest(s));
+	}
+
+	// What a tile needs to know of a model (with a swap) without loading it: from this build, or
+	// the last one when none of its files changed, or else loaded now.
+	const ModelSummary& summary(const std::string& lodPath, uint32_t swap)
+	{
+		if (swap >= swaps_.size())
+			swap = 0;
+		const std::string key = cacheKey(lodPath) + std::format("|{:016x}", swap ? swapDigests_[swap] : 0);
+		{
+			std::lock_guard lock(mutex_);
+			if (auto it = summaries_.find(key); it != summaries_.end())
+				return *it->second;
+		}
+		std::optional<ModelSummary> s = cache_ ? cache_->summary(key, assets_) : std::nullopt;
+		if (!s) {
+			s.emplace();
+			const auto* parts = get(lodPath, swap);
+			s->missing = !parts;
+			s->empty = parts && parts->empty();
+			Hasher h;
+			if (parts)
+				for (const Part& p : *parts) {
+					const Look& l = p.look;
+					h.str(l.diffuse), h.str(l.normal), h.str(l.specular), h.str(l.palette);
+					h.add(l.paletteScale), h.add(l.alphaTest), h.add(l.twoSided), h.add(l.threshold), h.add(l.backlightPower);
+					h.add(p.atlasShift.has_value());
+					if (p.atlasShift)
+						h.add(*p.atlasShift);
+					for (const auto* v : {&p.mesh.positions, &p.mesh.normals})
+						h.bytes(v->data(), v->size() * sizeof((*v)[0]));
+					h.bytes(p.mesh.uvs.data(), p.mesh.uvs.size() * sizeof(p.mesh.uvs[0]));
+					h.bytes(p.mesh.triangles.data(), p.mesh.triangles.size() * sizeof(p.mesh.triangles[0]));
+					s->textures.push_back({l.key(), p.atlasShift.has_value()});
+				}
+			s->digest = h.h;
+			std::vector<std::string> deps;
+			{
+				std::lock_guard lock(mutex_);
+				const std::string plain = cacheKey(lodPath);
+				if (auto it = deps_.find(plain); it != deps_.end())
+					deps = it->second;
+				if (swap)
+					if (auto it = deps_.find(plain + std::format("|{}", swap)); it != deps_.end())
+						deps.insert(deps.end(), it->second.begin(), it->second.end());
+			}
+			std::sort(deps.begin(), deps.end());
+			deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+			for (auto& d : deps)
+				s->deps.push_back({d, assets_.stamp(d)});
+			if (cache_)
+				cache_->putSummary(key, *s);
+		}
+		std::lock_guard lock(mutex_);
+		auto [it, added] = summaries_.try_emplace(key);
+		if (added)
+			it->second = std::make_unique<ModelSummary>(std::move(*s));
+		return *it->second;
+	}
 
 	// The model with a material swap (index into the swaps; 0: none). nullptr: missing or unreadable.
 	const std::vector<Part>* get(const std::string& lodPath, uint32_t swap)
@@ -158,18 +244,22 @@ public:
 		const auto* plain = get(lodPath);
 		if (!plain)
 			return nullptr;
-		const std::string key = vfs::normalizePath(lodPath) + "|" + std::to_string(swap);
+		const std::string key = cacheKey(lodPath) + "|" + std::to_string(swap);
 		{
 			std::lock_guard lock(mutex_);
-			if (auto it = cache_.find(key); it != cache_.end())
+			if (auto it = parts_.find(key); it != parts_.end())
 				return it->second.get();
 		}
 		std::vector<Part> parts;
+		std::vector<std::string> deps;
+		tDeps = &deps;
 		for (const Part& orig : *plain) {
 			Part p;
 			p.look = look(orig.mesh.material, &swaps_[swap]);
 			if (p.look.diffuse.empty())
 				continue;
+			if (p.look.diffuse != orig.look.diffuse)
+				dependsOn(p.look.diffuse);
 			if (p.look.diffuse != orig.look.diffuse && !assets_.stamp(p.look.diffuse)) {
 				std::lock_guard lock(statsMutex_);
 				++stats_.missingTextures[p.look.diffuse];
@@ -185,29 +275,33 @@ public:
 			p.atlasShift = uvShiftIntoRepeat(p.mesh.uvs);
 			parts.push_back(std::move(p));
 		}
+		tDeps = nullptr;
 		std::lock_guard lock(mutex_);
-		auto [it, added] = cache_.try_emplace(key);
-		if (added)
+		auto [it, added] = parts_.try_emplace(key);
+		if (added) {
 			it->second = std::make_unique<std::vector<Part>>(std::move(parts));
+			deps_[key] = std::move(deps);
+		}
 		return it->second.get();
 	}
 
 	// nullptr: missing or unreadable.
 	const std::vector<Part>* get(const std::string& lodPath)
 	{
-		// MNAM paths are relative to meshes\; generated ones (lod::autoLodPath) start with it.
-		std::string key = vfs::normalizePath(lodPath);
-		if (!key.starts_with("meshes\\lodlite\\auto\\"))
-			key = vfs::normalizePath("meshes\\" + lodPath);
+		const std::string key = cacheKey(lodPath);
 		{
 			std::lock_guard lock(mutex_);
-			if (auto it = cache_.find(key); it != cache_.end())
+			if (auto it = parts_.find(key); it != parts_.end())
 				return it->second.get();
 		}
+		std::vector<std::string> deps;
+		tDeps = &deps;
 		auto parts = load(key);
+		tDeps = nullptr;
 		std::lock_guard lock(mutex_);
-		auto [it, added] = cache_.try_emplace(key);
+		auto [it, added] = parts_.try_emplace(key);
 		if (added) {  // another thread may have built the same model meanwhile: count it once
+			deps_[key] = std::move(deps);
 			if (parts)
 				it->second = std::make_unique<std::vector<Part>>(std::move(*parts));
 			if (key.starts_with("meshes\\lodlite\\auto\\") && it->second) {
@@ -221,9 +315,19 @@ public:
 	}
 
 private:
+	// MNAM paths are relative to meshes\; generated ones (lod::autoLodPath) start with it.
+	static std::string cacheKey(const std::string& lodPath)
+	{
+		std::string key = vfs::normalizePath(lodPath);
+		if (!key.starts_with("meshes\\lodlite\\auto\\"))
+			key = vfs::normalizePath("meshes\\" + lodPath);
+		return key;
+	}
+
 	std::optional<std::vector<Part>> load(const std::string& path)
 	{
 		const auto generated = lod::parseAutoLodPath(path);
+		dependsOn(generated ? generated->second : path);
 		auto bytes = assets_.read(generated ? generated->second : path);
 		if (!bytes)
 			return std::nullopt;
@@ -270,6 +374,7 @@ private:
 				continue;
 			// A shape naming a texture nobody installed would draw as the engine's missing-texture
 			// placeholder: leave it out (and say so).
+			dependsOn(p.look.diffuse);
 			if (!assets_.stamp(p.look.diffuse)) {
 				std::lock_guard lock(statsMutex_);
 				++stats_.missingTextures[p.look.diffuse];
@@ -314,6 +419,7 @@ private:
 				swapColor = it->second.second;
 			}
 		}
+		dependsOn(file);
 		std::optional<material::Material> mat;
 		{
 			std::lock_guard lock(mutex_);
@@ -359,8 +465,12 @@ private:
 	std::mutex& statsMutex_;
 	const lod::AutoLodConfig& autoLod_;
 	const std::vector<Swap>& swaps_;
+	BuildCache* cache_;
+	std::vector<uint64_t> swapDigests_;
 	std::mutex mutex_;
-	std::unordered_map<std::string, std::unique_ptr<std::vector<Part>>> cache_;
+	std::unordered_map<std::string, std::unique_ptr<std::vector<Part>>> parts_;
+	std::unordered_map<std::string, std::vector<std::string>> deps_;  // model (|swap) -> files read for it
+	std::unordered_map<std::string, std::unique_ptr<ModelSummary>> summaries_;
 	std::unordered_map<std::string, material::Material> materials_;
 };
 
@@ -701,7 +811,7 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 	}
 
 	std::mutex statsMutex, outMutex;
-	Models models(assets, stats, statsMutex, autoLod, swaps);
+	Models models(assets, stats, statsMutex, autoLod, swaps, options.cache);
 
 	// Grass billboards, in the level-4 tiles: one card image per kind of grass, rendered from its
 	// model and texture, packed into the worldspace's grass atlas.
@@ -868,55 +978,80 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		work.push_back({k, &v});
 	const std::string folder = "meshes\\terrain\\" + lower(worldEditorId) + "\\objects\\";
 
+	// What each model used by a tile is (from the last build when its files did not change).
+	std::vector<std::pair<std::string, uint32_t>> usedModels;
+	{
+		std::set<std::pair<std::string, uint32_t>> used;
+		for (const auto& [k, v] : tiles)
+			for (const Placed& p : v)
+				used.insert({*p.model, p.instance->swap});
+		usedModels.assign(used.begin(), used.end());
+	}
+	parallelFor(usedModels.size(), options.threads, [&](size_t i) { models.summary(usedModels[i].first, usedModels[i].second); });
+
 	// The texture sheet: every texture a part maps once goes in it (not in test builds, which
 	// draw their own texture).
 	const bool canary = !options.diffuseOverride.empty() || !options.generatedDiffuseOverride.empty() || !options.builtDiffuseOverride.empty();
 	std::optional<TexAtlas> atlas;
 	if (options.atlasTile && !canary) {
-		std::set<std::pair<std::string, uint32_t>> used;
-		for (const auto& [k, v] : tiles)
-			for (const Placed& p : v)
-				used.insert({*p.model, p.instance->swap});
 		std::set<TexKey> keys;
-		for (const auto& [path, swap] : used)
-			if (const auto* parts = models.get(path, swap))
-				for (const Part& part : *parts)
-					if (part.atlasShift)
-						keys.insert(part.look.key());
+		for (const auto& [path, swap] : usedModels)
+			for (const auto& [key, sheet] : models.summary(path, swap).textures)
+				if (sheet)
+					keys.insert(key);
+		const std::optional<AtlasLayout> previous = options.cache ? options.cache->atlas(lower(worldEditorId)) : std::nullopt;
 		atlas.emplace(assets, options.atlasTile, grassFolder, options.threads);
-		atlas->build(keys, out);
+		atlas->build(keys, out, previous ? &*previous : nullptr);
+		// the pages kept from the last build stay as they are; if one is gone, all are painted again
+		bool keptAll = true;
+		for (uint32_t p = 0; p < atlas->stats().keptPages && keptAll; ++p)
+			for (const std::string& path : {atlas->diffusePath(p), atlas->normalPath(p), atlas->specularPath(p)})
+				keptAll = keptAll && options.cache->keep(path);
+		if (!keptAll) {
+			for (uint32_t p = atlas->stats().keptPages; p < atlas->stats().pages; ++p)
+				for (const std::string& path : {atlas->diffusePath(p), atlas->normalPath(p), atlas->specularPath(p)})
+					out.erase(path);
+			atlas.emplace(assets, options.atlasTile, grassFolder, options.threads);
+			atlas->build(keys, out);
+		}
+		if (options.cache)
+			options.cache->putAtlas(lower(worldEditorId), atlas->layout());
 		stats.atlasTextures = atlas->stats().textures;
 		stats.atlasPages = atlas->stats().pages;
+		stats.atlasKeptPages = atlas->stats().keptPages;
 		stats.atlasBytes = atlas->stats().bytes;
 		stats.atlasUnreadable = atlas->stats().unreadable;
 	}
 
 	// Grayscale-to-palette textures that repeat (not in the sheet), or every one without the sheet:
-	// baked once each to their colours, as the LOD shader does not look the palette up.
+	// baked once each to their colours, as the LOD shader does not look the palette up. Named
+	// after what they are made from, so a rebuild keeps the ones still used.
+	auto paletteKey = [](const TexKey& k) { return TexKey{k.diffuse, {}, {}, k.alpha, k.palette, k.paletteScale}; };
+	auto palettePath = [&](const TexKey& k) {
+		Hasher h;
+		h.str(k.diffuse), h.str(k.palette), h.add(k.alpha), h.add(k.paletteScale);
+		return grassFolder + std::format("easylodf4_palette_{:016x}.dds", h.h);
+	};
 	std::map<TexKey, std::string> paletteBaked;
 	if (!canary) {
-		std::set<std::pair<std::string, uint32_t>> used;
-		for (const auto& [k, v] : tiles)
-			for (const Placed& p : v)
-				used.insert({*p.model, p.instance->swap});
-		for (const auto& [path, swap] : used)
-			if (const auto* parts = models.get(path, swap))
-				for (const Part& part : *parts)
-					if (!part.look.palette.empty() && !(atlas && part.atlasShift && atlas->find(part.look.key()))) {
-						TexKey k{part.look.diffuse, {}, {}, part.look.alphaTest, part.look.palette, part.look.paletteScale};
-						if (!paletteBaked.contains(k))
-							paletteBaked[k] = grassFolder + std::format("easylodf4_palette{}.dds", paletteBaked.size());
-					}
-		const std::vector<std::pair<const TexKey*, const std::string*>> todo = [&] {
-			std::vector<std::pair<const TexKey*, const std::string*>> v;
-			for (const auto& [k, path] : paletteBaked)
-				v.push_back({&k, &path});
-			return v;
-		}();
+		for (const auto& [path, swap] : usedModels)
+			for (const auto& [key, sheet] : models.summary(path, swap).textures)
+				if (!key.palette.empty() && !(atlas && sheet && atlas->find(key)))
+					paletteBaked.try_emplace(paletteKey(key), palettePath(key));
+		std::vector<std::pair<const TexKey*, const std::string*>> todo;
+		const int cap = static_cast<int>(std::max<uint32_t>(options.atlasTile, 1024));
+		for (const auto& [k, path] : paletteBaked) {
+			Hasher h;
+			h.add(assets.stamp(k.diffuse)), h.add(assets.stamp(k.palette)), h.add(cap);
+			if (options.cache && options.cache->unchanged(path, h.h))
+				continue;
+			if (options.cache)
+				options.cache->setInputDigest(path, h.h);
+			todo.push_back({&k, &path});
+		}
 		std::mutex bakedMutex;
 		parallelFor(todo.size(), options.threads, [&](size_t i) {
 			const TexKey& k = *todo[i].first;
-			const int cap = static_cast<int>(std::max<uint32_t>(options.atlasTile, 1024));
 			auto img = readDiffuse(assets, k.diffuse, k.palette, k.paletteScale, cap);
 			if (!img)
 				return;
@@ -927,7 +1062,67 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		stats.paletteBaked = paletteBaked.size();
 	}
 
+	// A tile's inputs: what is placed in it and how, what each model is, where its textures went,
+	// its grass. The same as the last build's: the tile is kept as it is.
+	auto placedModel = [&](const Placed& p, int level) {
+		const std::string* path = p.model;
+		const ModelSummary* s = &models.summary(*path, p.instance->swap);
+		if ((s->missing || s->empty) && path->starts_with("meshes\\lodlite\\auto\\") && p.instance->base->hasLodModel())
+			if (const auto& own = p.instance->base->lod[levelIndex(level)]; !own.empty()) {
+				path = &own;
+				s = &models.summary(own, p.instance->swap);
+			}
+		return std::pair{path, s};
+	};
+	auto tileDigest = [&](const TileKey& key, const std::vector<Placed>& placed) {
+		Hasher h;
+		h.add(key.level), h.add(key.x), h.add(key.y);
+		for (const Placed& p : placed) {
+			const auto [path, s] = placedModel(p, key.level);
+			h.str(*path);
+			h.add(s->digest), h.add(s->missing), h.add(s->empty);
+			h.add(p.instance->pos), h.add(p.instance->rot), h.add(p.instance->scale), h.add(p.segment), h.add(p.instance->built);
+			for (const auto& [tk, sheet] : s->textures) {
+				const TexSlot* slot = atlas && sheet ? atlas->find(tk) : nullptr;
+				h.add(slot != nullptr);
+				if (slot)
+					h.add(slot->page), h.add(slot->rect);
+				else if (!tk.palette.empty())
+					if (auto it = paletteBaked.find(paletteKey(tk)); it != paletteBaked.end())
+						h.str(it->second);
+			}
+		}
+		if (auto gt = grassTiles.find(key); gt != grassTiles.end())
+			for (const GrassSpot* spot : gt->second) {
+				const GrassKind& kind = grassKinds.at(spot->grass);
+				h.add(spot->pos), h.add(spot->yaw), h.add(spot->scale), h.add(spot->drop), h.add(spot->cell);
+				h.add(kind.uv), h.add(kind.width), h.add(kind.height);
+			}
+		if (auto cp = carpetTiles.find(key); cp != carpetTiles.end())
+			for (const GrassSpot* spot : cp->second) {
+				h.add(spot->pos), h.add(spot->yaw), h.add(spot->cell), h.add(carpetKinds.at(spot->grass));
+				for (int j = -1; j <= 1; ++j)
+					for (int i = -1; i <= 1; ++i)
+						h.add(options.grass.terrain->height(spot->pos[0] + i * options.grass.carpetSpacing, spot->pos[1] + j * options.grass.carpetSpacing).value_or(0.0f));
+			}
+		return h.h;
+	};
+	auto tilePath = [&](const TileKey& key) { return folder + std::format("{}.{}.{}.{}.bto", lower(worldEditorId), key.level, key.x, key.y); };
+	std::vector<uint64_t> digests(work.size(), 0);
+	std::atomic<size_t> keptTiles{0};
+	if (options.cache)
+		parallelFor(work.size(), options.threads, [&](size_t w) {
+			digests[w] = tileDigest(work[w].first, *work[w].second);
+			if (options.cache->unchanged(tilePath(work[w].first), digests[w])) {
+				work[w].second = nullptr;  // kept
+				++keptTiles;
+			}
+		});
+	stats.keptTiles = keptTiles;
+
 	parallelFor(work.size(), options.threads, [&](size_t w) {
+		if (!work[w].second)
+			return;
 		const TileKey key = work[w].first;
 		const std::array<float, 3> corner{key.x * kCell, key.y * kCell, 0.0f};
 		// One shape per look and alpha mode, split when it outgrows the 16-bit counts.
@@ -1119,7 +1314,9 @@ std::map<std::string, std::vector<uint8_t>> buildObjectLod(const world::WorldMod
 		if (shapes.empty())
 			return;
 		auto bytes = nif::writeObjectLod(shapes, corner, static_cast<float>(key.level), key.level == 4 ? 16 : 1, true);
-		const std::string path = folder + std::format("{}.{}.{}.{}.bto", lower(worldEditorId), key.level, key.x, key.y);
+		const std::string path = tilePath(key);
+		if (options.cache)
+			options.cache->setInputDigest(path, digests[w]);
 		std::lock_guard lock(outMutex);
 		out[path] = std::move(bytes);
 		stats.tiles++;

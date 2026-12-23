@@ -141,10 +141,44 @@ std::string TexAtlas::diffusePath(uint32_t page) const { return folder_ + "easyl
 std::string TexAtlas::normalPath(uint32_t page) const { return folder_ + "easylodf4_objects" + std::to_string(page) + "_n.dds"; }
 std::string TexAtlas::specularPath(uint32_t page) const { return folder_ + "easylodf4_objects" + std::to_string(page) + "_s.dds"; }
 
-void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::vector<uint8_t>>& out)
+void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::vector<uint8_t>>& out, const AtlasLayout* previous)
 {
+	// What each key's files are now: a slot of the last build is kept only for the same files.
+	auto stampOf = [&](const TexKey& k) {
+		uint64_t h = 1469598103934665603ull;
+		for (const std::string* p : {&k.diffuse, &k.normal, &k.specular, &k.palette})
+			h = (h ^ (p->empty() ? 0 : assets_.stamp(*p))) * 1099511628211ull;
+		return h;
+	};
+	layout_ = {};
+	layout_.tile = maxTile_;
+	uint32_t base = 0;  // pages kept from the previous layout
+	std::vector<TexKey> list;
+	if (previous && previous->tile == maxTile_ && previous->pages) {
+		std::vector<std::pair<const TexKey*, uint64_t>> stamps;
+		size_t kept = 0;
+		for (const TexKey& k : keys) {
+			const uint64_t st = stampOf(k);
+			auto it = previous->slots.find(k);
+			kept += it != previous->slots.end() && it->second.second == st;
+			stamps.push_back({&k, st});
+		}
+		if (kept && kept * 2 >= previous->slots.size()) {
+			base = previous->pages;
+			for (const auto& [k, st] : stamps) {
+				auto it = previous->slots.find(*k);
+				if (it != previous->slots.end() && it->second.second == st) {
+					slots_[*k] = it->second.first;
+					layout_.slots[*k] = it->second;
+				} else
+					list.push_back(*k);
+			}
+		}
+	}
+	if (!base)
+		list.assign(keys.begin(), keys.end());
+	stats_.keptPages = base;
 	// Slot sizes: the source's (largest side, as a power of two) up to maxTile.
-	const std::vector<TexKey> list(keys.begin(), keys.end());
 	std::vector<uint32_t> side(list.size(), 0);
 	parallelFor(list.size(), threads_, [&](size_t i) {
 		auto bytes = assets_.read(list[i].diffuse);
@@ -156,7 +190,7 @@ void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::ve
 	// Packing: alpha-tested textures and the others on separate pages; within each, largest first,
 	// in Z-order, a new page when one is full.
 	std::vector<Placement> placed;
-	uint32_t pages = 0;
+	uint32_t pages = 0;  // new pages (numbered from base)
 	std::vector<bool> pageAlpha;
 	std::vector<uint64_t> pageUsed;
 	for (bool alpha : {false, true}) {
@@ -183,7 +217,7 @@ void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::ve
 				open = true;
 			}
 			const auto xy = demorton(used / a);
-			placed.push_back({&list[i], side[i], xy[0] * side[i], xy[1] * side[i], pages - 1});
+			placed.push_back({&list[i], side[i], xy[0] * side[i], xy[1] * side[i], base + pages - 1});
 			used += a;
 		}
 		if (open)
@@ -199,16 +233,17 @@ void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::ve
 	}
 	for (const auto& pl : placed) {
 		const uint32_t g = gutterOf(pl.side);
-		const auto& d = dims[pl.page];
+		const auto& d = dims[pl.page - base];
 		TexSlot s;
 		s.page = pl.page;
 		s.rect = {float(pl.x + g) / d[0], float(pl.y + g) / d[1], float(pl.x + pl.side - g) / d[0], float(pl.y + pl.side - g) / d[1]};
 		slots_[*pl.key] = s;
+		layout_.slots[*pl.key] = {s, stampOf(*pl.key)};
 	}
 
 	// Painting, one page at a time (three maps of up to 64 MB each), slots in parallel.
-	for (uint32_t p = 0; p < pages; ++p) {
-		const auto d = dims[p];
+	for (uint32_t p = base; p < base + pages; ++p) {
+		const auto d = dims[p - base];
 		Image maps[3];
 		const uint8_t fill[3][4] = {{128, 128, 128, 255}, {128, 128, 255, 255}, {0, 0, 0, 255}};
 		for (int m = 0; m < 3; ++m) {
@@ -259,12 +294,13 @@ void TexAtlas::build(const std::set<TexKey>& keys, std::map<std::string, std::ve
 			stats_.bytes += bytes.size();
 			out[path] = std::move(bytes);
 		};
-		put(diffusePath(p), writeDdsBc3(maps[0], pageAlpha[p] ? 128.0f : 0.0f, threads_));
+		put(diffusePath(p), writeDdsBc3(maps[0], pageAlpha[p - base] ? 128.0f : 0.0f, threads_));
 		put(normalPath(p), writeDdsBc3(maps[1], 0, threads_));
 		put(specularPath(p), writeDdsBc3(maps[2], 0, threads_));
 	}
 	stats_.textures = slots_.size();
-	stats_.pages = pages;
+	stats_.pages = base + pages;
+	layout_.pages = base + pages;
 }
 
 }

@@ -8,6 +8,8 @@ namespace lodlite::fo4 {
 
 struct ToolOptions {
 	std::filesystem::path game, plugins, iniDir, out, zip, extractList, save;
+	std::filesystem::path cacheDir;  // what the last builds made (default: "EasyLODF4 Cache" next to the program)
+	bool full = false;               // build everything, ignoring what the last build made
 	bool noSave = false, noSettlements = false, noGrass = false, grassDebris = false, noCarpet = false;
 	float grassSpacing = 256, grassFullness = 1, grassHeight = 1;
 	uint32_t atlasTile = 512;

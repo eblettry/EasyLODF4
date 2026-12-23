@@ -259,6 +259,10 @@ GameData GameData::open(const Paths& paths, std::vector<std::string>* problems)
 			const uint32_t index = static_cast<uint32_t>(g.archives_.size());
 			a->forEachName([&](const std::string& n) { g.archived_[n] = index; });
 			g.archives_.push_back(std::move(*a));
+			std::error_code ec;
+			const uint64_t size = std::filesystem::file_size(*p, ec);
+			const auto time = std::filesystem::last_write_time(*p, ec);
+			g.archiveStamps_.push_back(Fnv().add(size).add(static_cast<uint64_t>(time.time_since_epoch().count())).h);
 		} else
 			problem("archive " + name + " cannot be read (not a Fallout 4 BA2?)");
 	}
@@ -313,7 +317,7 @@ uint64_t GameData::stamp(std::string_view dataPath) const
 	if (auto it = loose_.find(n); it != loose_.end())
 		return Fnv().str("loose").add(it->second.size).add(it->second.time).h | 1;
 	if (auto it = archived_.find(n); it != archived_.end())
-		return Fnv().str(archives_[it->second].name()).str(n).h | 1;
+		return Fnv().str(archives_[it->second].name()).add(archiveStamps_[it->second]).str(n).h | 1;
 	return 0;
 }
 

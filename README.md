@@ -15,8 +15,10 @@ MO2 needed) and builds, from the load order as installed:
   texture's grass, with density, thickness and height settings;
 - a shared **object texture sheet** (256/512/1024 pixels a texture), as the game's own LOD;
 - **colours as in game**: material swaps (MSWP) and grayscale-to-palette materials baked in.
+- **incremental updates**: a rebuild redoes only the tiles, sheet pages and textures whose
+  inputs changed (settlements, quest state, mods), and can update the installed mod in place.
 
-The output is one folder and a .zip to install as a mod, with no plugin. Version 1.0, tested in game on one large Vortex load order;
+The output is one folder and a .zip to install as a mod, with no plugin. Version 1.1, tested in game on one large Vortex load order;
 reports from other setups are welcome (attach the log).
 
 Code: `src/fo4/` (the tool, object and grass LOD, save reading, texture sheet, window), with
