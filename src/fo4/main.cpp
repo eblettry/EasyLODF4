@@ -48,7 +48,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.1.2";
+constexpr const char* kVersion = "1.1.3";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -840,15 +840,17 @@ int buildAll(Options opt, const fs::path& exeDir)
 		else
 			std::fprintf(stderr, "%s\n", s.c_str());
 	};
+	const char* name = !opt.extractList.empty() ? "EasyLODF4 Extract" : opt.canary ? "EasyLODF4 Canary" : opt.canaryGenerated ? "EasyLODF4 Canary Generated" : opt.canaryBuilt ? "EasyLODF4 Canary Settlements" : opt.canaryGrass ? "EasyLODF4 Canary Grass" : "EasyLODF4 Output";
 	if (opt.out.empty())
-		opt.out = exeDir / (!opt.extractList.empty() ? "EasyLODF4 Extract" : opt.canary ? "EasyLODF4 Canary" : opt.canaryGenerated ? "EasyLODF4 Canary Generated" : opt.canaryBuilt ? "EasyLODF4 Canary Settlements" : opt.canaryGrass ? "EasyLODF4 Canary Grass" : "EasyLODF4 Output");
+		opt.out = exeDir / name;
 	if (opt.zip.empty())
 		opt.zip = fs::path(opt.out).concat(".zip");
 	if (opt.cacheDir.empty())
 		opt.cacheDir = exeDir / "EasyLODF4 Cache";
 
 	int rc = 1;
-	const fs::path logPath = fs::path(opt.out).concat(".log");
+	// next to the program, wherever the output goes (an installed mod's folder, for an update)
+	const fs::path logPath = exeDir / (std::string(name) + ".log");
 	FILE* log = nullptr;
 	{
 		std::error_code ec;
