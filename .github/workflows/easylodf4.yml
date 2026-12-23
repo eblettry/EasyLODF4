@@ -45,7 +45,7 @@ jobs:
             -DEASYLODF4_ONLY=ON
 
       - name: Build
-        run: cmake --build build --target lodlite_fo4
+        run: cmake --build build --target lodlite_fo4 easylodf4_f4se
 
       - name: Package
         shell: pwsh
@@ -53,6 +53,8 @@ jobs:
           $pkg = "package\EasyLODF4"
           New-Item -ItemType Directory -Force $pkg | Out-Null
           Copy-Item build\EasyLODF4.exe $pkg
+          New-Item -ItemType Directory -Force "$pkg\F4SE plugin" | Out-Null
+          Copy-Item build\EasyLODF4.dll "$pkg\F4SE plugin"
           Copy-Item dist\EasyLODF4\* $pkg
           Copy-Item LICENSE "$pkg\LICENSE.txt"
           Compress-Archive -Path $pkg -DestinationPath EasyLODF4.zip -Force

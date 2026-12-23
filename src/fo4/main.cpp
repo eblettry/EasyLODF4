@@ -9,6 +9,7 @@
 #include "TerrainTile.h"
 #include "ObjectLod.h"
 #include "SaveGame.h"
+#include "Settings.h"
 #include "ToolOptions.h"
 #ifdef _WIN32
 #include "Gui.h"
@@ -36,6 +37,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -48,7 +50,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.1.3";
+constexpr const char* kVersion = "1.2.0";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -110,6 +112,8 @@ void usage()
 		"                      A rebuild of the same folder (and settings) redoes only what changed:\n"
 		"                      --out \"<the installed mod's folder>\" --no-zip updates it in place\n"
 		"  --full              rebuild everything (ignore what the last build of the folder made)\n"
+		"  --update            update the installed mod with the window's settings (what the F4SE plugin\n"
+		"                      runs after a save); --background: at low CPU and disk priority\n"
 		"  --cache <dir>       where that is remembered (default: \"EasyLODF4 Cache\" next to the program)\n"
 		"  --world <EditorID>  only this worldspace (repeatable), e.g. Commonwealth\n"
 		"  --threads <n>       worker threads (default: one per core)\n"
@@ -136,6 +140,10 @@ fs::path programDir(const char* argv0)
 		return fs::path(buf).parent_path();
 #endif
 	std::error_code ec;
+	if (!argv0) {
+		auto self = fs::read_symlink("/proc/self/exe", ec);
+		return ec ? fs::current_path() : self.parent_path();
+	}
 	auto p = fs::absolute(u8path(argv0), ec).parent_path();
 	return ec ? fs::current_path() : p;
 }
@@ -431,8 +439,8 @@ int run(const Options& opt, FILE* log)
 		say("update: building on the last build of this folder (only what changed is rebuilt; --full rebuilds everything)");
 	// Files go to the output folder as each world finishes: object LOD of a whole load order is too
 	// large to hold in memory until the end. A file the last build wrote from the same inputs is kept.
-	size_t written = 0;
-	auto emit = [&](std::map<std::string, std::vector<uint8_t>>& files) {
+	size_t written = 0, busy = 0;
+	auto emit = [&](std::map<std::string, std::vector<uint8_t>>& files, bool tolerant = false) {
 		for (auto& [path, bytes] : files) {
 			const uint64_t h = cache.inputDigest(path).value_or(fo4::hashBytes(bytes.data(), bytes.size()));
 			if (cache.unchanged(path, h))
@@ -440,9 +448,20 @@ int run(const Options& opt, FILE* log)
 			std::string rel = path;  // Data paths are backslash-separated; '/' works on every platform
 			std::replace(rel.begin(), rel.end(), '\\', '/');
 			const fs::path target = opt.out / u8path(rel);
-			auto f = createFile(target, true);
-			f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-			finishFile(f, target);
+			try {
+				auto f = createFile(target, true);
+				f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+				finishFile(f, target);
+			} catch (const std::exception& e) {
+				// the game may have it open (an update while playing): the old file stays, and the
+				// next update tries again (its record keeps the old inputs)
+				if (!opt.background && !tolerant)
+					throw;
+				cache.keep(path);
+				++busy;
+				std::fprintf(log, "  not written now (in use?): %s (%s)\n", rel.c_str(), e.what());
+				continue;
+			}
 			cache.written(path, h, bytes.size());
 			++written;
 		}
@@ -677,7 +696,23 @@ int run(const Options& opt, FILE* log)
 		f << readme;
 		finishFile(f, opt.out / kMarker);
 	}
+	if (opt.installPlugin) {
+		// the F4SE plugin and where it finds this program: it starts background updates with the
+		// window's settings after each save and when the game starts
+		std::map<std::string, std::vector<uint8_t>> plugin;
+		if (auto dll = readBytes(programDir(nullptr) / "F4SE plugin" / "EasyLODF4.dll"))
+			plugin["F4SE\\Plugins\\EasyLODF4.dll"] = std::move(*dll);
+		else
+			say("note: \"F4SE plugin\\EasyLODF4.dll\" is not next to the program: no background updates");
+		const std::string ini = "; written by EasyLODF4 (change the settings in its window)\r\n"
+			"Exe=" + pathU8(programDir(nullptr) / "EasyLODF4.exe") + "\r\n"
+			"UpdateOnStart=1\r\nUpdateOnSave=1\r\nMinutesBetweenUpdates=3\r\n";
+		plugin["F4SE\\Plugins\\EasyLODF4.ini"].assign(ini.begin(), ini.end());
+		emit(plugin, true);  // the game holds the DLL while it runs: a new one goes in next time
+	}
 	const size_t removed = cache.finish();
+	if (busy)
+		say(std::format("  {} files were in use and not written now: the next update writes them", busy));
 	if (cache.incremental())
 		say(std::format("written: {} ({} files updated, {} unchanged, {} no longer needed removed)", pathU8(opt.out), written, cache.keptCount(), removed));
 	else
@@ -750,7 +785,9 @@ int main([[maybe_unused]] int argc, char** argv)
 		});
 	}
 #endif
-	opt.pause = useConsole();
+	// a background update (started by the F4SE plugin, with no console) prints nowhere: its log says it all
+	const bool quiet = std::find(args.begin(), args.end(), "--update") != args.end() || std::find(args.begin(), args.end(), "--background") != args.end();
+	opt.pause = quiet ? false : useConsole();
 	for (size_t i = 1; i < args.size(); ++i) {
 		const std::string& a = args[i];
 		auto value = [&]() -> std::string {
@@ -798,6 +835,23 @@ int main([[maybe_unused]] int argc, char** argv)
 			opt.noZip = true;
 		else if (a == "--full")
 			opt.full = true;
+		else if (a == "--background")
+			opt.background = true;
+		else if (a == "--update") {
+			// a background update (the F4SE plugin): the window's settings, into its mod folder
+			const fs::path dir = programDir(nullptr);
+			const auto saved = fo4::loadSavedSettings(dir / "EasyLODF4.ini");
+			if (saved.modFolder.empty()) {
+				std::fprintf(stderr, "--update: no installed mod's folder set in the window\n");
+				return 2;
+			}
+			auto s = saved;
+			s.values["test"] = 0;
+			const unsigned threads = opt.threads;
+			opt = fo4::buildOptions(s, opt, dir);
+			opt.threads = threads;
+			opt.background = true;
+		}
 		else if (a == "--cache")
 			opt.cacheDir = u8path(value());
 		else if (a == "--extract")
@@ -834,6 +888,28 @@ namespace {
 // One build: output paths defaulted next to the program, the log opened, run(), the log closed.
 int buildAll(Options opt, const fs::path& exeDir)
 {
+#ifdef _WIN32
+	// One build at a time (the window and a background update would write the same files).
+	HANDLE lock = CreateMutexW(nullptr, FALSE, L"Local\\EasyLODF4.Build");
+	if (lock && WaitForSingleObject(lock, opt.background ? 0 : INFINITE) == WAIT_TIMEOUT) {
+		CloseHandle(lock);
+		return 3;  // busy: the plugin tries again later
+	}
+	struct Unlock {
+		HANDLE h;
+		~Unlock()
+		{
+			if (h) {
+				ReleaseMutex(h);
+				CloseHandle(h);
+			}
+		}
+	} unlock{lock};
+	if (opt.background)
+		SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);  // low CPU and disk priority
+#endif
+	if (opt.background && !opt.threads)
+		opt.threads = std::max(1u, std::thread::hardware_concurrency() / 2);  // leave the game half the cores
 	auto echo = [](const std::string& s) {
 		if (gEcho)
 			gEcho(s);

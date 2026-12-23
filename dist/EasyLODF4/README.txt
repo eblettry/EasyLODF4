@@ -1,4 +1,4 @@
-EasyLODF4 1.1 - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
+EasyLODF4 1.2 - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
 ===============================================================================================================================
 
 How to use it
@@ -107,6 +107,23 @@ Updating (only what changed)
   or removed, press Deploy in Vortex once.
   Changing a setting (detail, sheet size, grass) or the program version rebuilds everything.
   "Rebuild all" (or --full) ignores what was built before.
+
+Updating while you play (F4SE plugin)
+  Needs F4SE (original game, next-gen or Anniversary: the same plugin works on all three).
+  1. Set "Update the installed mod's folder" as above and tick "Also update it in the
+     background while playing", then press Build LOD once.
+  2. The build puts F4SE\Plugins\EasyLODF4.dll and EasyLODF4.ini into the mod: press Deploy
+     in Vortex once.
+  From then on, when the game starts (to pick up load order changes) and after you save
+  (settlement building, scrapping, quest progress), the plugin runs an update in the
+  background: at low CPU and disk priority, on half the cores, at most once every 3 minutes.
+  The game shows the new LOD the next time it loads an area (loading a save, fast travel).
+  It touches no game code or memory; it only starts EasyLODF4.exe. Keep EasyLODF4.exe where it
+  was when you built (the plugin remembers its path). What it did:
+  Documents\My Games\Fallout4\F4SE\EasyLODF4.log; each update's own log is
+  "EasyLODF4 Output.log" next to EasyLODF4.exe. Settings (UpdateOnStart, UpdateOnSave,
+  MinutesBetweenUpdates) are in Data\F4SE\Plugins\EasyLODF4.ini.
+  To stop it: untick the option and build once (or disable the mod's plugin file).
 
 Checking that the game uses the output (canary test)
   To check that the game really draws EasyLODF4's tiles:

@@ -1,4 +1,5 @@
 #include "Gui.h"
+#include "Settings.h"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -43,6 +44,7 @@ enum : int {
 	IdModFolder,
 	IdBrowse,
 	IdFull,
+	IdPlugin,
 };
 constexpr UINT WmLog = WM_APP + 1, WmDone = WM_APP + 2;
 
@@ -88,24 +90,9 @@ std::filesystem::path iniPath() { return g->exeDir / "EasyLODF4.ini"; }
 
 std::map<std::string, int> loadSettings()
 {
-	std::map<std::string, int> s = {{"terrain", 1}, {"objects", 1}, {"generated", 1}, {"save", 1}, {"settlements", 1}, {"grass", 1}, {"debris", 0}, {"carpet", 1}, {"atlas", 2}, {"detail", 1},
-		{"density", 2}, {"thickness", 1}, {"height", 1}, {"test", 0}};
-	std::ifstream f(iniPath());
-	std::string line;
-	while (std::getline(f, line)) {
-		const auto eq = line.find('=');
-		if (eq == std::string::npos)
-			continue;
-		if (line.substr(0, eq) == "modfolder") {
-			g->modFolder = widen(line.substr(eq + 1));
-			continue;
-		}
-		try {
-			s[line.substr(0, eq)] = std::stoi(line.substr(eq + 1));
-		} catch (...) {
-		}
-	}
-	return s;
+	SavedSettings saved = loadSavedSettings(iniPath());
+	g->modFolder = widen(saved.modFolder);
+	return saved.values;
 }
 
 std::string narrow(const std::wstring& w)
@@ -161,11 +148,14 @@ int testChoice() { return std::max(0, static_cast<int>(SendMessageW(g->c[IdTest]
 
 void saveSettings()
 {
-	std::ofstream f(iniPath());
-	f << "terrain=" << checked(IdTerrain) << "\nobjects=" << checked(IdObjects) << "\ngenerated=" << checked(IdGenerated) << "\nsave=" << checked(IdSave)
-	  << "\nsettlements=" << checked(IdSettlements) << "\ngrass=" << checked(IdGrass) << "\ndebris=" << checked(IdDebris) << "\ncarpet=" << checked(IdCarpet) << "\ndensity=" << slider(IdDensity)
-	  << "\nthickness=" << slider(IdThickness) << "\nheight=" << slider(IdHeight) << "\ntest=" << testChoice() << "\natlas=" << static_cast<int>(SendMessageW(g->c[IdAtlas], CB_GETCURSEL, 0, 0))
-	  << "\ndetail=" << static_cast<int>(SendMessageW(g->c[IdDetail], CB_GETCURSEL, 0, 0)) << "\nmodfolder=" << narrow(modFolderText()) << "\n";
+	SavedSettings saved;
+	saved.values = {{"terrain", checked(IdTerrain)}, {"objects", checked(IdObjects)}, {"generated", checked(IdGenerated)}, {"save", checked(IdSave)},
+		{"settlements", checked(IdSettlements)}, {"grass", checked(IdGrass)}, {"debris", checked(IdDebris)}, {"carpet", checked(IdCarpet)},
+		{"density", slider(IdDensity)}, {"thickness", slider(IdThickness)}, {"height", slider(IdHeight)}, {"test", testChoice()},
+		{"atlas", static_cast<int>(SendMessageW(g->c[IdAtlas], CB_GETCURSEL, 0, 0))}, {"detail", static_cast<int>(SendMessageW(g->c[IdDetail], CB_GETCURSEL, 0, 0))},
+		{"plugin", checked(IdPlugin)}};
+	saved.modFolder = narrow(modFolderText());
+	saveSavedSettings(iniPath(), saved);
 }
 
 void updateLabels()
@@ -201,37 +191,10 @@ void startBuild()
 	if (g->running)
 		return;
 	saveSettings();
-	ToolOptions o = g->defaults;
-	o.noTerrain = !checked(IdTerrain);
-	o.noObjects = !checked(IdObjects);
-	o.noGenerated = !checked(IdGenerated);
-	o.noSave = !checked(IdSave);
-	o.noSettlements = !checked(IdSettlements);
-	o.noGrass = !checked(IdGrass);
-	o.grassDebris = checked(IdDebris);
-	o.noCarpet = !checked(IdCarpet);
-	o.lodDetail = std::clamp(static_cast<int>(SendMessageW(g->c[IdDetail], CB_GETCURSEL, 0, 0)), 0, 3);
-	o.atlasTile = kAtlasTile[std::clamp(static_cast<int>(SendMessageW(g->c[IdAtlas], CB_GETCURSEL, 0, 0)), 0, static_cast<int>(kAtlasTile.size()) - 1)];
-	o.grassSpacing = kSpacing[std::clamp(slider(IdDensity), 0, 4)];
-	o.grassFullness = kFullness[std::clamp(slider(IdThickness), 0, 5)];
-	o.grassHeight = kHeight[std::clamp(slider(IdHeight), 0, 6)];
-	const int test = testChoice();
-	o.canary = test == 1;
-	o.canaryGenerated = test == 2;
-	o.canaryBuilt = test == 3;
-	o.canaryGrass = test == 4;
-	const char* name = o.canary ? "EasyLODF4 Canary" : o.canaryGenerated ? "EasyLODF4 Canary Generated" : o.canaryBuilt ? "EasyLODF4 Canary Settlements"
-		: o.canaryGrass ? "EasyLODF4 Canary Grass" : "EasyLODF4 Output";
-	o.out = g->exeDir / name;
-	o.zip = g->exeDir / (std::string(name) + ".zip");
-	g->lastZip = o.zip;
+	// the options the saved settings stand for (as a background update reads them)
+	ToolOptions o = buildOptions(loadSavedSettings(iniPath()), g->defaults, g->exeDir);
 	o.full = checked(IdFull);
-	if (const std::wstring mod = modFolderText(); !mod.empty() && test == 0) {
-		// update the installed mod in place: no zip to install again
-		o.out = std::filesystem::path(mod);
-		o.noZip = true;
-		g->lastZip.clear();
-	}
+	g->lastZip = o.noZip ? std::filesystem::path() : o.zip;
 	g->lastOut = o.out;
 	SetWindowTextW(g->c[IdLog], L"");
 	EnableWindow(g->c[IdBuild], FALSE);
@@ -279,7 +242,7 @@ HWND trackbar(int x, int y, int w, int id, int stops, int pos)
 void createControls()
 {
 	const auto s = loadSettings();
-	add(L"BUTTON", L"What to build", BS_GROUPBOX, 10, 8, 660, 200, -1);
+	add(L"BUTTON", L"What to build", BS_GROUPBOX, 10, 8, 660, 226, -1);
 	check(L"Terrain LOD", 24, 28, 150, IdTerrain, s.at("terrain"));
 	check(L"Object LOD", 184, 28, 150, IdObjects, s.at("objects"));
 	check(L"LOD for large objects without one", 344, 28, 310, IdGenerated, s.at("generated"));
@@ -300,29 +263,30 @@ void createControls()
 	add(L"EDIT", g->modFolder.c_str(), ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 24, 172, 450, 22, IdModFolder);
 	add(L"BUTTON", L"Browse...", WS_TABSTOP, 480, 171, 80, 24, IdBrowse);
 	check(L"Rebuild all", 570, 172, 95, IdFull, 0);
+	check(L"Also update it in the background while playing (F4SE plugin, after saving; deploy once)", 24, 198, 630, IdPlugin, s.at("plugin"));
 
-	add(L"BUTTON", L"Grass", BS_GROUPBOX, 10, 216, 660, 196, -1);
-	check(L"Grass billboards in the nearest LOD", 24, 236, 300, IdGrass, s.at("grass"));
-	check(L"Include rubble and debris kinds", 344, 236, 310, IdDebris, s.at("debris"));
-	check(L"Grass carpet on the ground under thick grass", 24, 258, 330, IdCarpet, s.at("carpet"));
-	add(L"STATIC", L"Density:", 0, 24, 294, 80, 20, -1);
-	trackbar(104, 290, 260, IdDensity, 5, s.at("density"));
-	add(L"STATIC", L"", 0, 372, 294, 290, 20, IdDensityText);
-	add(L"STATIC", L"Thickness:", 0, 24, 328, 80, 20, -1);
-	trackbar(104, 324, 260, IdThickness, 6, s.at("thickness"));
-	add(L"STATIC", L"", 0, 372, 328, 290, 20, IdThicknessText);
-	add(L"STATIC", L"Height:", 0, 24, 362, 80, 20, -1);
-	trackbar(104, 358, 260, IdHeight, 7, s.at("height"));
-	add(L"STATIC", L"", 0, 372, 362, 290, 20, IdHeightText);
-	add(L"STATIC", L"Denser and thicker grass looks fuller, but makes bigger files and costs frame rate.", 0, 24, 390, 630, 18, -1);
+	add(L"BUTTON", L"Grass", BS_GROUPBOX, 10, 242, 660, 196, -1);
+	check(L"Grass billboards in the nearest LOD", 24, 262, 300, IdGrass, s.at("grass"));
+	check(L"Include rubble and debris kinds", 344, 262, 310, IdDebris, s.at("debris"));
+	check(L"Grass carpet on the ground under thick grass", 24, 284, 330, IdCarpet, s.at("carpet"));
+	add(L"STATIC", L"Density:", 0, 24, 320, 80, 20, -1);
+	trackbar(104, 316, 260, IdDensity, 5, s.at("density"));
+	add(L"STATIC", L"", 0, 372, 320, 290, 20, IdDensityText);
+	add(L"STATIC", L"Thickness:", 0, 24, 354, 80, 20, -1);
+	trackbar(104, 350, 260, IdThickness, 6, s.at("thickness"));
+	add(L"STATIC", L"", 0, 372, 354, 290, 20, IdThicknessText);
+	add(L"STATIC", L"Height:", 0, 24, 388, 80, 20, -1);
+	trackbar(104, 384, 260, IdHeight, 7, s.at("height"));
+	add(L"STATIC", L"", 0, 372, 388, 290, 20, IdHeightText);
+	add(L"STATIC", L"Denser and thicker grass looks fuller, but makes bigger files and costs frame rate.", 0, 24, 416, 630, 18, -1);
 
-	HWND combo = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 10, 424, 330, 200, IdTest);
+	HWND combo = add(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 10, 450, 330, 200, IdTest);
 	for (const wchar_t* t : kTests)
 		SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(t));
 	SendMessageW(combo, CB_SETCURSEL, std::clamp(s.at("test"), 0, static_cast<int>(kTests.size()) - 1), 0);
-	add(L"BUTTON", L"Build LOD", BS_DEFPUSHBUTTON | WS_TABSTOP, 350, 422, 150, 28, IdBuild);
-	add(L"BUTTON", L"Open output folder", WS_TABSTOP, 510, 422, 160, 28, IdOpen);
-	HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 10, 460, 660, 260, IdLog);
+	add(L"BUTTON", L"Build LOD", BS_DEFPUSHBUTTON | WS_TABSTOP, 350, 448, 150, 28, IdBuild);
+	add(L"BUTTON", L"Open output folder", WS_TABSTOP, 510, 448, 160, 28, IdOpen);
+	HWND log = add(L"EDIT", L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER, 10, 486, 660, 260, IdLog);
 	SendMessageW(log, EM_SETLIMITTEXT, 8 * 1024 * 1024, 0);
 	updateLabels();
 }
@@ -337,12 +301,12 @@ LRESULT CALLBACK proc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp)
 	case WM_SIZE: {
 		const int w = LOWORD(lp), h = HIWORD(lp);
 		if (HWND log = g->c[IdLog])
-			MoveWindow(log, g->px(10), g->px(460), std::max(g->px(100), w - g->px(20)), std::max(g->px(60), h - g->px(470)), TRUE);
+			MoveWindow(log, g->px(10), g->px(486), std::max(g->px(100), w - g->px(20)), std::max(g->px(60), h - g->px(496)), TRUE);
 		return 0;
 	}
 	case WM_GETMINMAXINFO: {
 		auto* mm = reinterpret_cast<MINMAXINFO*>(lp);
-		mm->ptMinTrackSize = {g->px(700), g->px(650)};
+		mm->ptMinTrackSize = {g->px(700), g->px(676)};
 		return 0;
 	}
 	case WM_HSCROLL:
@@ -426,7 +390,7 @@ int runGui(const ToolOptions& defaults, const std::filesystem::path& exeDir,
 	wc.hIcon = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
 	wc.hIconSm = static_cast<HICON>(LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
 	RegisterClassExW(&wc);
-	RECT r{0, 0, state.px(680), state.px(732)};
+	RECT r{0, 0, state.px(680), state.px(758)};
 	AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
 	HWND wnd = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"EasyLODF4 - Fallout 4 LOD generator", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
 		r.right - r.left, r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);

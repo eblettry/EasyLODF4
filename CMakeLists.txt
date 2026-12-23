@@ -112,7 +112,7 @@ target_link_options(lodlite_cli PRIVATE $<$<CONFIG:Release>:/PDBALTPATH:lodlite_
 endif()
 
 # EasyLODF4: Fallout 4 LOD from a deployed game folder (Vortex or a manual install): no MO2, no GPU.
-add_executable(lodlite_fo4 src/fo4/main.cpp src/fo4/ObjectLod.cpp src/fo4/SaveGame.cpp src/fo4/GrassAtlas.cpp src/fo4/Gui.cpp src/fo4/TexAtlas.cpp src/fo4/BuildCache.cpp src/fo4/EasyLODF4.rc src/lod/AutoLod.cpp src/lod/TerrainTile.cpp src/lod/MeshSimplify.cpp src/lod/LodSettings.cpp)
+add_executable(lodlite_fo4 src/fo4/main.cpp src/fo4/ObjectLod.cpp src/fo4/SaveGame.cpp src/fo4/GrassAtlas.cpp src/fo4/Gui.cpp src/fo4/TexAtlas.cpp src/fo4/BuildCache.cpp src/fo4/Settings.cpp src/fo4/EasyLODF4.rc src/lod/AutoLod.cpp src/lod/TerrainTile.cpp src/lod/MeshSimplify.cpp src/lod/LodSettings.cpp)
 target_include_directories(lodlite_fo4 PRIVATE src/lod src/fo4)
 target_compile_options(lodlite_fo4 PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(lodlite_fo4 PRIVATE lodlite_core lodlite_nif meshoptimizer comctl32 gdi32 shell32 ole32 advapi32 uuid)
@@ -120,3 +120,10 @@ target_link_libraries(lodlite_fo4 PRIVATE lodlite_core lodlite_nif meshoptimizer
 # A window program with main() as its entry: double-clicking opens only the window.
 target_link_options(lodlite_fo4 PRIVATE /MANIFEST:NO /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
 set_target_properties(lodlite_fo4 PROPERTIES OUTPUT_NAME EasyLODF4)
+
+# EasyLODF4's F4SE plugin: background updates after each save (F4SE messaging only, one DLL for the
+# original game, next-gen and Anniversary). Static runtime: nothing else to install.
+add_library(easylodf4_f4se SHARED src/f4se/Plugin.cpp)
+target_compile_options(easylodf4_f4se PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(easylodf4_f4se PRIVATE shell32 ole32 uuid)
+set_target_properties(easylodf4_f4se PROPERTIES OUTPUT_NAME EasyLODF4 MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

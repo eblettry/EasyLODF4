@@ -35,7 +35,7 @@ done
 flags="-std=c++23 -O2 -fpermissive -w -DNOMINMAX -DWIN32_LEAN_AND_MEAN -DUNICODE -D_UNICODE -Ishim \
 	-I$root/src/core -I$root/src/lod -I$root/src/nif -I$root/src/fo4 -Inifly/include -Inifly/external \
 	-I$root/third_party/meshoptimizer -Izlib -Ilz4/lib"
-for f in "$root"/src/core/*/*.cpp "$root"/src/fo4/main.cpp "$root"/src/fo4/ObjectLod.cpp "$root"/src/fo4/SaveGame.cpp "$root"/src/fo4/GrassAtlas.cpp "$root"/src/fo4/Gui.cpp "$root"/src/fo4/TexAtlas.cpp "$root"/src/fo4/BuildCache.cpp "$root"/src/lod/AutoLod.cpp "$root"/src/lod/TerrainTile.cpp "$root"/src/lod/MeshSimplify.cpp \
+for f in "$root"/src/core/*/*.cpp "$root"/src/fo4/main.cpp "$root"/src/fo4/ObjectLod.cpp "$root"/src/fo4/SaveGame.cpp "$root"/src/fo4/GrassAtlas.cpp "$root"/src/fo4/Gui.cpp "$root"/src/fo4/TexAtlas.cpp "$root"/src/fo4/BuildCache.cpp "$root"/src/fo4/Settings.cpp "$root"/src/lod/AutoLod.cpp "$root"/src/lod/TerrainTile.cpp "$root"/src/lod/MeshSimplify.cpp \
 	"$root"/src/lod/LodSettings.cpp "$root"/src/nif/NifTerrain.cpp "$root"/src/nif/NifRead.cpp "$root"/third_party/meshoptimizer/*.cpp; do
 	o="obj/l_$(echo "${f#"$root"/}" | tr '/' '_' | sed 's/\.cpp$/.o/')"
 	$CXX $flags -c "$f" -o "$o"
@@ -44,4 +44,6 @@ done
 # the manifest: common controls 6 (the window's look) and DPI awareness
 ${CXX%g++*}windres --include-dir "$root/src/fo4" "$root/src/fo4/EasyLODF4.rc" -O coff -o obj/res.o
 $CXX -static -O2 -s -mwindows -o EasyLODF4.exe obj/*.o -lcomctl32 -lshell32 -lole32 -ladvapi32 -luuid -lgdi32
+mkdir -p "F4SE plugin"
+$CXX -std=c++20 -O2 -s -static -shared -DUNICODE -D_UNICODE -o "F4SE plugin/EasyLODF4.dll" "$root/src/f4se/Plugin.cpp" -lshell32 -lole32 -luuid
 echo "built $work/EasyLODF4.exe"
