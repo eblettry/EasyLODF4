@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -82,10 +83,13 @@ public:
 
 	// Deletes what the last build wrote and this one did not, and saves the cache.
 	// Returns the number of files deleted.
-	size_t finish();
+	// remove: how a file no longer made goes (default: deleted now); true when it went.
+	size_t finish(const std::function<bool(const std::string& path)>& remove = {});
 	// A file already in the folder that the last build (unknown to the cache) made: overwritten in
 	// place if built again (an installed mod's hardlinks stay intact), removed at the end if not.
 	void adopt(const std::string& path);
+	// Files a background update made that are held back (not in the folder yet): compared there.
+	void hold(const std::filesystem::path& folder, const std::set<std::string>& paths);
 
 private:
 	std::filesystem::path dir_, out_;
@@ -95,6 +99,9 @@ private:
 		uint64_t hash = 0, size = 0;
 	};
 	std::map<std::string, Entry> previous_, current_;
+	std::filesystem::path holding_;
+	std::set<std::string> held_;
+	std::filesystem::path location(const std::string& path) const;
 	std::unordered_map<std::string, uint64_t> pending_;
 	std::unordered_map<std::string, ModelSummary> summaries_;
 	std::map<std::string, AtlasLayout> atlases_;

@@ -10,6 +10,7 @@
 #include "ObjectLod.h"
 #include "SaveGame.h"
 #include "Settings.h"
+#include "Pending.h"
 #include "ToolOptions.h"
 #ifdef _WIN32
 #include "Gui.h"
@@ -42,6 +43,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <tlhelp32.h>
 #include <shellapi.h>  // CommandLineToArgvW (left out by WIN32_LEAN_AND_MEAN)
 #endif
 
@@ -50,7 +52,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.2.0";
+constexpr const char* kVersion = "1.2.1";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -439,6 +441,22 @@ int run(const Options& opt, FILE* log)
 		say("update: building on the last build of this folder (only what changed is rebuilt; --full rebuilds everything)");
 	// Files go to the output folder as each world finishes: object LOD of a whole load order is too
 	// large to hold in memory until the end. A file the last build wrote from the same inputs is kept.
+	// A background update (the game may be running) writes to the holding folder; the plugin copies
+	// it in when the game cannot be reading LOD. A build from the window first applies what is held.
+	namespace pending = easylodf4::pending;
+	const fs::path holding = pending::folderFor(opt.out);
+	std::map<std::string, char> held;
+	if (opt.background) {
+		held = pending::readList(holding);
+		std::set<std::string> written;
+		for (const auto& [p, op] : held)
+			if (op == 'W')
+				written.insert(p);
+		cache.hold(holding, written);
+	}
+	else if (auto a = pending::apply(opt.out); a.any())
+		say(std::format("applied a background update's files: {} copied ({} new), {} removed{}", a.copied, a.added, a.removed,
+			a.failed ? std::format(", {} failed", a.failed) : ""));
 	size_t written = 0, busy = 0;
 	auto emit = [&](std::map<std::string, std::vector<uint8_t>>& files, bool tolerant = false) {
 		for (auto& [path, bytes] : files) {
@@ -447,7 +465,7 @@ int run(const Options& opt, FILE* log)
 				continue;
 			std::string rel = path;  // Data paths are backslash-separated; '/' works on every platform
 			std::replace(rel.begin(), rel.end(), '\\', '/');
-			const fs::path target = opt.out / u8path(rel);
+			const fs::path target = opt.background ? pending::pathOf(holding, path) : opt.out / u8path(rel);
 			try {
 				auto f = createFile(target, true);
 				f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
@@ -463,6 +481,8 @@ int run(const Options& opt, FILE* log)
 				continue;
 			}
 			cache.written(path, h, bytes.size());
+			if (opt.background)
+				held[path] = 'W';
 			++written;
 		}
 		files.clear();
@@ -706,18 +726,30 @@ int run(const Options& opt, FILE* log)
 			say("note: \"F4SE plugin\\EasyLODF4.dll\" is not next to the program: no background updates");
 		const std::string ini = "; written by EasyLODF4 (change the settings in its window)\r\n"
 			"Exe=" + pathU8(programDir(nullptr) / "EasyLODF4.exe") + "\r\n"
+			"ModFolder=" + pathU8(fs::absolute(opt.out)) + "\r\n"
 			"UpdateOnStart=1\r\nUpdateOnSave=1\r\nMinutesBetweenUpdates=3\r\n";
 		plugin["F4SE\\Plugins\\EasyLODF4.ini"].assign(ini.begin(), ini.end());
 		emit(plugin, true);  // the game holds the DLL while it runs: a new one goes in next time
 	}
-	const size_t removed = cache.finish();
+	const size_t removed = opt.background ? cache.finish([&](const std::string& path) {
+		held[path] = 'D';
+		return true;
+	})
+										  : cache.finish();
+	if (opt.background && !held.empty()) {
+		std::error_code ec;
+		fs::create_directories(holding, ec);
+		if (!pending::writeList(holding, held))
+			throw std::runtime_error("cannot write " + pathU8(holding / "ready.txt"));
+		say(std::format("held for the game: {} files in {} (copied into the mod when the game starts or loads a save)", held.size(), pathU8(holding)));
+	}
 	if (busy)
 		say(std::format("  {} files were in use and not written now: the next update writes them", busy));
 	if (cache.incremental())
 		say(std::format("written: {} ({} files updated, {} unchanged, {} no longer needed removed)", pathU8(opt.out), written, cache.keptCount(), removed));
 	else
 		say(std::format("written: {} ({} files{})", pathU8(opt.out), written, removed ? std::format(", {} left from an earlier build removed", removed) : ""));
-	if (opt.noZip && (cache.incremental() || removed) && (cache.newCount() || removed))
+	if (opt.noZip && !opt.background && (cache.newCount() || removed))
 		say(std::format("  {} new and {} removed files: if this folder is an installed mod, deploy mods in your mod manager so the game sees them "
 						"(changed files show up without it with Vortex's default hardlink deployment)", cache.newCount(), removed));
 	if (!opt.noZip) {
@@ -886,6 +918,22 @@ int main([[maybe_unused]] int argc, char** argv)
 namespace {
 
 // One build: output paths defaulted next to the program, the log opened, run(), the log closed.
+#ifdef _WIN32
+bool gameRunning()
+{
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (snap == INVALID_HANDLE_VALUE)
+		return false;
+	PROCESSENTRY32W e{};
+	e.dwSize = sizeof(e);
+	bool found = false;
+	for (BOOL ok = Process32FirstW(snap, &e); ok && !found; ok = Process32NextW(snap, &e))
+		found = _wcsicmp(e.szExeFile, L"Fallout4.exe") == 0;
+	CloseHandle(snap);
+	return found;
+}
+#endif
+
 int buildAll(Options opt, const fs::path& exeDir)
 {
 #ifdef _WIN32
@@ -893,7 +941,7 @@ int buildAll(Options opt, const fs::path& exeDir)
 	HANDLE lock = CreateMutexW(nullptr, FALSE, L"Local\\EasyLODF4.Build");
 	if (lock && WaitForSingleObject(lock, opt.background ? 0 : INFINITE) == WAIT_TIMEOUT) {
 		CloseHandle(lock);
-		return 3;  // busy: the plugin tries again later
+		return 75;  // busy: the plugin tries again later
 	}
 	struct Unlock {
 		HANDLE h;
@@ -907,6 +955,9 @@ int buildAll(Options opt, const fs::path& exeDir)
 	} unlock{lock};
 	if (opt.background)
 		SetPriorityClass(GetCurrentProcess(), PROCESS_MODE_BACKGROUND_BEGIN);  // low CPU and disk priority
+	else if (opt.noZip && gameRunning())
+		throw std::runtime_error("Fallout 4 is running: quit it before building into the installed mod (the game crashes if a LOD file it is "
+								 "loading is rewritten). While you play, the F4SE plugin's background updates handle this.");
 #endif
 	if (opt.background && !opt.threads)
 		opt.threads = std::max(1u, std::thread::hardware_concurrency() / 2);  // leave the game half the cores

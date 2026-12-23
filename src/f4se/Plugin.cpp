@@ -2,7 +2,8 @@
 // game starts (load order changes) and after each save (settlement building, scrapping, quest
 // progress) it starts "EasyLODF4.exe --update" in the background, at low CPU and disk priority,
 // at most once every few minutes. The program rebuilds only what changed, with the settings of its
-// window, into the mod's folder; the game shows the new LOD the next time it loads that area.
+// window, into a holding folder; the plugin copies that into the mod when the game cannot be reading
+// LOD (it starts, or a save is about to load), so the game never loads a file being rewritten.
 //
 // It uses F4SE's messaging only: no game code, addresses or structures. So the same DLL loads on
 // the original game (F4SE 0.6, which calls F4SEPlugin_Query) and on the next-gen and Anniversary
@@ -28,6 +29,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+
+#include "../fo4/Pending.h"
 
 namespace {
 
@@ -80,12 +83,12 @@ enum : std::uint32_t {
 	kMessageGameDataReady,
 };
 
-constexpr std::uint32_t kPluginVersion = 0x01020000;  // 1.2.0
+constexpr std::uint32_t kPluginVersion = 0x01020100;  // 1.2.1
 
 // ---- settings and log ----
 
 std::filesystem::path gDir;  // the DLL's folder (Data\F4SE\Plugins)
-std::filesystem::path gExe;
+std::filesystem::path gExe, gModFolder;
 bool gOnStart = true, gOnSave = true;
 std::chrono::minutes gGap{3};
 std::mutex gLogMutex;
@@ -153,6 +156,8 @@ void readSettings()
 		try {
 			if (key == "Exe")
 				gExe = std::filesystem::path(widen(value));
+			else if (key == "ModFolder")
+				gModFolder = std::filesystem::path(widen(value));
 			else if (key == "UpdateOnStart")
 				gOnStart = std::stoi(value) != 0;
 			else if (key == "UpdateOnSave")
@@ -222,13 +227,39 @@ void worker()
 		const DWORD code = runUpdate();
 		const auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
 		if (code == 0)
-			log("LOD updated in " + std::to_string(secs) + " s: the game shows it the next time it loads an area (load a save, fast travel)");
-		else if (code == 3) {
+			log("LOD updated in " + std::to_string(secs) + " s: it goes into the game the next time you load a save or start the game");
+		else if (code == 75) {
 			log("another EasyLODF4 build is running: trying again later");
 			request(reason);
 		} else
 			log("the update failed (exit code " + std::to_string(code) + "): see EasyLODF4 Output.log next to EasyLODF4.exe");
 	}
+}
+
+// Copies a finished background update into the mod, at a moment the game is not reading LOD (it
+// starts, or a save is about to load). Never while a build runs: it holds the builds' lock.
+void applyHeld(const char* when)
+{
+	if (gModFolder.empty())
+		return;
+	HANDLE lock = CreateMutexW(nullptr, FALSE, L"Local\\EasyLODF4.Build");
+	if (!lock)
+		return;
+	const DWORD w = WaitForSingleObject(lock, 0);
+	if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {
+		CloseHandle(lock);
+		log(std::string("an update is still running: its LOD goes in next time (") + when + ")");
+		return;
+	}
+	const auto r = easylodf4::pending::apply(gModFolder);
+	ReleaseMutex(lock);
+	CloseHandle(lock);
+	if (r.any())
+		log(std::string("LOD update applied (") + when + "): " + std::to_string(r.copied) + " files copied in, " + std::to_string(r.removed) + " removed" +
+			(r.failed ? ", " + std::to_string(r.failed) + " in use (next time)" : "") +
+			(r.added || r.removed ? "; " + std::to_string(r.added) + " new and " + std::to_string(r.removed) +
+					" removed files reach the game after you deploy mods in your mod manager (changed ones already have)"
+								  : ""));
 }
 
 PluginHandle gHandle = 0;
@@ -240,8 +271,15 @@ void onMessage(F4SEMessagingInterface::Message* msg)
 		return;
 	switch (msg->type) {
 	case kMessagePostPostLoad:
+		applyHeld("game started");
 		if (gOnStart)
 			request("game started: load order changes");
+		break;
+	case kMessagePreLoadGame:
+		applyHeld("loading a save");
+		break;
+	case kMessageNewGame:
+		applyHeld("new game");
 		break;
 	case kMessagePostSaveGame:
 		if (gOnSave)
@@ -255,7 +293,7 @@ void onMessage(F4SEMessagingInterface::Message* msg)
 bool load(const F4SEInterface* f4se)
 {
 	readSettings();
-	log("EasyLODF4 plugin 1.2.0 (F4SE " + std::to_string(f4se->f4seVersion >> 24) + "." + std::to_string((f4se->f4seVersion >> 16) & 0xFF) + "." +
+	log("EasyLODF4 plugin 1.2.1 (F4SE " + std::to_string(f4se->f4seVersion >> 24) + "." + std::to_string((f4se->f4seVersion >> 16) & 0xFF) + "." +
 		std::to_string((f4se->f4seVersion >> 4) & 0xFFF) + ", game " + std::to_string(f4se->runtimeVersion >> 24) + "." +
 		std::to_string((f4se->runtimeVersion >> 16) & 0xFF) + "." + std::to_string((f4se->runtimeVersion >> 4) & 0xFFF) + ")");
 	if (f4se->isEditor)

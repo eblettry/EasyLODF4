@@ -186,7 +186,7 @@ bool BuildCache::unchanged(const std::string& path, uint64_t h)
 	if (it == previous_.end() || it->second.hash != h)
 		return false;
 	std::error_code ec;
-	const auto size = fs::file_size(target(out_, path), ec);
+	const auto size = fs::file_size(location(path), ec);
 	if (ec || size != it->second.size)
 		return false;
 	current_[path] = it->second;
@@ -201,7 +201,7 @@ bool BuildCache::keep(const std::string& path)
 	if (it == previous_.end())
 		return false;
 	std::error_code ec;
-	const auto size = fs::file_size(target(out_, path), ec);
+	const auto size = fs::file_size(location(path), ec);
 	if (ec || size != it->second.size)
 		return false;
 	current_[path] = it->second;
@@ -281,13 +281,27 @@ std::vector<std::string> BuildCache::files() const
 	return v;
 }
 
+fs::path BuildCache::location(const std::string& path) const
+{
+	if (!holding_.empty() && held_.contains(path))
+		return target(holding_, path);
+	return target(out_, path);
+}
+
+void BuildCache::hold(const fs::path& folder, const std::set<std::string>& paths)
+{
+	std::lock_guard lock(mutex_);
+	holding_ = folder;
+	held_ = paths;
+}
+
 void BuildCache::adopt(const std::string& path)
 {
 	std::lock_guard lock(mutex_);
 	previous_.try_emplace(path, Entry{0, std::numeric_limits<uint64_t>::max()});
 }
 
-size_t BuildCache::finish()
+size_t BuildCache::finish(const std::function<bool(const std::string& path)>& remove)
 {
 	std::lock_guard lock(mutex_);
 	size_t deleted = 0;
@@ -301,7 +315,7 @@ size_t BuildCache::finish()
 	for (const auto& [path, e] : current_)
 		made.insert(folded(path));
 	for (const auto& [path, e] : previous_)
-		if (!made.contains(folded(path)) && fs::remove(target(out_, path), ec))
+		if (!made.contains(folded(path)) && (remove ? remove(path) : fs::remove(target(out_, path), ec)))
 			++deleted;
 	fs::create_directories(dir_, ec);
 	{

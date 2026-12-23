@@ -117,7 +117,12 @@ Updating while you play (F4SE plugin)
   From then on, when the game starts (to pick up load order changes) and after you save
   (settlement building, scrapping, quest progress), the plugin runs an update in the
   background: at low CPU and disk priority, on half the cores, at most once every 3 minutes.
-  The game shows the new LOD the next time it loads an area (loading a save, fast travel).
+  An update is held next to the mod's folder ("<mod folder>.easylodf4-pending") and copied
+  into the mod only when the game cannot be reading LOD: when the game starts and just before
+  a save loads. So new LOD shows after your next save load or game start. New files (not just
+  changed ones) need one Deploy in Vortex; the plugin's log says when.
+  Do not build from the window into the installed mod while the game runs (the window refuses):
+  the game crashes if a LOD file it is loading gets rewritten.
   It touches no game code or memory; it only starts EasyLODF4.exe. Keep EasyLODF4.exe where it
   was when you built (the plugin remembers its path). What it did:
   Documents\My Games\Fallout4\F4SE\EasyLODF4.log; each update's own log is
