@@ -118,8 +118,9 @@ Updating while you play (F4SE plugin)
   (settlement building, scrapping, quest progress), the plugin runs an update in the
   background: at below-normal priority, on half the cores, at most once every 3 minutes.
   An update is held next to the mod's folder ("<mod folder>.easylodf4-pending") and copied
-  into the mod only when the game cannot be reading LOD: when the game starts and just before
-  a save loads. So new LOD shows after your next save load or game start. New files (not just
+  into the mod when the game starts, before any world is loaded. The game keeps the LOD it
+  loaded for the whole session (reloading a save does not reread it), so new LOD shows the
+  next time you start the game. New files (not just
   changed ones) need one Deploy in Vortex; the plugin's log says when.
   Do not build from the window into the installed mod while the game runs (the window refuses):
   the game crashes if a LOD file it is loading gets rewritten.

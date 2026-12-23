@@ -52,7 +52,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.2.2";
+constexpr const char* kVersion = "1.2.3";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -741,7 +741,7 @@ int run(const Options& opt, FILE* log)
 		fs::create_directories(holding, ec);
 		if (!pending::writeList(holding, held))
 			throw std::runtime_error("cannot write " + pathU8(holding / "ready.txt"));
-		say(std::format("held for the game: {} files in {} (copied into the mod when the game starts or loads a save)", held.size(), pathU8(holding)));
+		say(std::format("held for the game: {} files in {} (copied into the mod the next time the game starts)", held.size(), pathU8(holding)));
 	}
 	if (busy)
 		say(std::format("  {} files were in use and not written now: the next update writes them", busy));

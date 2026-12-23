@@ -1,7 +1,7 @@
 #pragma once
 // Files a background update made while the game runs, held back until the game cannot be reading
-// LOD: the F4SE plugin copies them into the installed mod when the game starts and just before a
-// save loads (the game reads LOD files while it loads an area; a file rewritten under it crashes
+// LOD: the F4SE plugin copies them into the installed mod when the game starts, before any world
+// is loaded (the game reads LOD files while it loads an area; a file rewritten under it crashes
 // it). Shared, header-only, by EasyLODF4.exe (which writes the holding folder, and applies it
 // before a build from the window) and by the plugin (which applies it).
 //

@@ -2,8 +2,9 @@
 // game starts (load order changes) and after each save (settlement building, scrapping, quest
 // progress) it starts "EasyLODF4.exe --update" in the background, at below-normal priority,
 // at most once every few minutes. The program rebuilds only what changed, with the settings of its
-// window, into a holding folder; the plugin copies that into the mod when the game cannot be reading
-// LOD (it starts, or a save is about to load), so the game never loads a file being rewritten.
+// window, into a holding folder; the plugin copies that into the mod when the game starts, before
+// any world is loaded, so the game never reads a file being rewritten. The game keeps the LOD it
+// loaded for the whole session anyway (reloading a save does not reread it).
 //
 // It uses F4SE's messaging only: no game code, addresses or structures. So the same DLL loads on
 // the original game (F4SE 0.6, which calls F4SEPlugin_Query) and on the next-gen and Anniversary
@@ -83,7 +84,7 @@ enum : std::uint32_t {
 	kMessageGameDataReady,
 };
 
-constexpr std::uint32_t kPluginVersion = 0x01020200;  // 1.2.2
+constexpr std::uint32_t kPluginVersion = 0x01020300;  // 1.2.3
 
 // ---- settings and log ----
 
@@ -227,7 +228,7 @@ void worker()
 		const DWORD code = runUpdate();
 		const auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
 		if (code == 0)
-			log("LOD updated in " + std::to_string(secs) + " s: it goes into the game the next time you load a save or start the game");
+			log("LOD updated in " + std::to_string(secs) + " s: it goes into the game the next time you start the game");
 		else if (code == 75) {
 			log("another EasyLODF4 build is running: trying again later");
 			request(reason);
@@ -275,12 +276,6 @@ void onMessage(F4SEMessagingInterface::Message* msg)
 		if (gOnStart)
 			request("game started: load order changes");
 		break;
-	case kMessagePreLoadGame:
-		applyHeld("loading a save");
-		break;
-	case kMessageNewGame:
-		applyHeld("new game");
-		break;
 	case kMessagePostSaveGame:
 		if (gOnSave)
 			request(std::string("saved") + (msg->data && msg->dataLen ? std::string(": ") + static_cast<const char*>(msg->data) : std::string()));
@@ -293,7 +288,7 @@ void onMessage(F4SEMessagingInterface::Message* msg)
 bool load(const F4SEInterface* f4se)
 {
 	readSettings();
-	log("EasyLODF4 plugin 1.2.2 (F4SE " + std::to_string(f4se->f4seVersion >> 24) + "." + std::to_string((f4se->f4seVersion >> 16) & 0xFF) + "." +
+	log("EasyLODF4 plugin 1.2.3 (F4SE " + std::to_string(f4se->f4seVersion >> 24) + "." + std::to_string((f4se->f4seVersion >> 16) & 0xFF) + "." +
 		std::to_string((f4se->f4seVersion >> 4) & 0xFFF) + ", game " + std::to_string(f4se->runtimeVersion >> 24) + "." +
 		std::to_string((f4se->runtimeVersion >> 16) & 0xFF) + "." + std::to_string((f4se->runtimeVersion >> 4) & 0xFFF) + ")");
 	if (f4se->isEditor)
