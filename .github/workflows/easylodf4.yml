@@ -78,13 +78,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: EasyLODF4 ${{ github.ref_name }}
-          prerelease: true
+          prerelease: false
           files: |
             EasyLODF4.zip
             EasyLODF4.exe.sha256
           body: |
             EasyLODF4: Fallout 4 terrain, object, settlement and grass LOD from your own load order
-            (the Fallout 4 version of EasyLod / lodlite by YoucefNabil). Experimental.
+            (the Fallout 4 version of EasyLod / lodlite by YoucefNabil).
 
             Unzip EasyLODF4.zip anywhere outside the game folder, run EasyLODF4.exe, press Build LOD,
             and install the zip it makes as a mod (Vortex or MO2). See README.txt in the zip.

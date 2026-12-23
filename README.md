@@ -1,6 +1,6 @@
 # EasyLODF4
 
-The Fallout 4 version of EasyLod: an experimental port of
+The Fallout 4 version of EasyLod: a port of
 [lodlite](https://github.com/YoucefNabil/lodlite) (EasyLod, by YoucefNabil, GPL-3.0) to
 Fallout 4. It adds EasyLODF4 (`EasyLODF4.exe`, the `lodlite_fo4` build target): a standalone
 Windows tool with a small window that reads a deployed Fallout 4 install (Vortex or manual, no
@@ -16,8 +16,8 @@ MO2 needed) and builds, from the load order as installed:
 - a shared **object texture sheet** (256/512/1024 pixels a texture), as the game's own LOD;
 - **colours as in game**: material swaps (MSWP) and grayscale-to-palette materials baked in.
 
-The output is one folder and a .zip to install as a mod, with no plugin. Status: experimental,
-tested in game by one user on a large load order.
+The output is one folder and a .zip to install as a mod, with no plugin. Version 1.0, tested in game on one large Vortex load order;
+reports from other setups are welcome (attach the log).
 
 Code: `src/fo4/` (the tool, object and grass LOD, save reading, texture sheet, window), with
 Fallout 4 readers in `src/core/vfs/Ba2.*`, `src/core/vfs/GameData.*` and `src/core/material/`.

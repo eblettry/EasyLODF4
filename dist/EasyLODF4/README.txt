@@ -1,4 +1,4 @@
-EasyLODF4 (experimental) - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
+EasyLODF4 1.0 - the Fallout 4 version of EasyLod: terrain, object and grass LOD from your own load order, for Vortex
 ===============================================================================================================================
 
 How to use it
