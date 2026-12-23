@@ -1,6 +1,6 @@
 # Builds EasyLODF4.exe with Visual Studio from this repository's source, on GitHub's Windows
 # machines. Every push to main and every pull request builds it (the zip is kept as a workflow
-# artifact); a tag easylodf4-v<version> also publishes a GitHub release with the zip and a
+# artifact); a tag v<version> (v1.0) also publishes a GitHub release with the zip and a
 # build provenance attestation, so anyone can check the exe was built from this source:
 #   gh attestation verify EasyLODF4.exe --repo eblettry/EasyLODF4
 name: EasyLODF4
@@ -8,7 +8,7 @@ name: EasyLODF4
 on:
   push:
     branches: [main]
-    tags: ['easylodf4-v*']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -66,7 +66,7 @@ jobs:
             EasyLODF4.exe.sha256
 
       - name: Attest
-        if: startsWith(github.ref, 'refs/tags/easylodf4-v')
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@v1
         with:
           subject-path: |
@@ -74,7 +74,7 @@ jobs:
             EasyLODF4.zip
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/easylodf4-v')
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: EasyLODF4 ${{ github.ref_name }}
