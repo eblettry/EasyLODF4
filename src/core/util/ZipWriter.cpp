@@ -26,19 +26,14 @@ void ZipWriter::add(const std::string& name, std::span<const uint8_t> data)
 {
 	if (data.size() >= std::numeric_limits<uint32_t>::max())
 		throw std::runtime_error("file too large for the zip: " + name);
-	// Its folders first, each once, as entries of their own (Windows zip tools write them; some
-	// extractors stumble without them).
-	for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
-		std::string folder = name.substr(0, slash + 1);
-		if (folders_.insert(folder).second)
-			writeLocal({std::move(folder), 0, 0, 0, 0, kStored, 0x10}, {});
-	}
 	Entry e{name, static_cast<uint32_t>(crc32(0, data.data(), static_cast<uInt>(data.size()))), 0, static_cast<uint32_t>(data.size()), 0, kDeflate, 0x20};
 
-	// Raw deflate (no zlib header), as zip stores it; kept stored when it does not shrink.
+	// Raw deflate (no zlib header), as zip stores it; kept stored when it does not shrink. Level 1:
+	// block-compressed textures (most of the bytes) shrink almost as much as at 9, ten times faster.
+	// Compressed outside the lock: several threads may add at once.
 	std::vector<uint8_t> packed(compressBound(static_cast<uLong>(data.size())) + 64);
 	z_stream z{};
-	if (deflateInit2(&z, 9, Z_DEFLATED, -15, 9, Z_DEFAULT_STRATEGY) != Z_OK)
+	if (deflateInit2(&z, 1, Z_DEFLATED, -15, 9, Z_DEFAULT_STRATEGY) != Z_OK)
 		throw std::runtime_error("zlib deflateInit2 failed");
 	z.next_in = const_cast<Bytef*>(data.data());
 	z.avail_in = static_cast<uInt>(data.size());
@@ -55,6 +50,14 @@ void ZipWriter::add(const std::string& name, std::span<const uint8_t> data)
 		body = data;
 	}
 	e.packed = static_cast<uint32_t>(body.size());
+	std::lock_guard lock(mutex_);
+	// Its folders first, each once, as entries of their own (Windows zip tools write them; some
+	// extractors stumble without them).
+	for (size_t slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
+		std::string folder = name.substr(0, slash + 1);
+		if (folders_.insert(folder).second)
+			writeLocal({std::move(folder), 0, 0, 0, 0, kStored, 0x10}, {});
+	}
 	writeLocal(std::move(e), body);
 }
 

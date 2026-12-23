@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <set>
 #include <span>
 #include <string>
@@ -17,7 +18,7 @@ public:
 	// Throws std::runtime_error when the file cannot be created.
 	explicit ZipWriter(const std::filesystem::path& path);
 	// name: path inside the archive, '/' separated. Throws std::runtime_error past the format's limits.
-	void add(const std::string& name, std::span<const uint8_t> data);
+	void add(const std::string& name, std::span<const uint8_t> data);  // safe from several threads at once
 	// Writes the central directory; throws std::runtime_error when the file did not reach the disk.
 	void finish();
 	// Reads a finished archive back: every entry's local header against the central directory,
@@ -38,6 +39,7 @@ private:
 	std::vector<Entry> entries_;
 	uint64_t offset_ = 0;
 	std::set<std::string> folders_;
+	std::mutex mutex_;
 };
 
 }

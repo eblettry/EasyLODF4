@@ -48,7 +48,7 @@ using namespace lodlite;
 
 namespace {
 
-constexpr const char* kVersion = "1.1.0";
+constexpr const char* kVersion = "1.1.1";
 constexpr const char* kMarker = "EasyLODF4.txt";  // marks an output folder as ours, so a rerun may clear it
 constexpr const char* kCanaryTexture = "textures\\terrain\\easylodf4_canary_pink.dds";
 
@@ -683,14 +683,23 @@ int run(const Options& opt, FILE* log)
 		say("writing the zip...");
 		ZipWriter zipFile(opt.zip);
 		auto* zip = &zipFile;
-		for (const std::string& path : cache.files()) {
-			std::string rel = path;
+		// read and compressed on several threads (one at a time took most of a big build)
+		const auto files = cache.files();
+		std::vector<std::string> unreadable;
+		std::mutex unreadableMutex;
+		parallelFor(files.size(), opt.threads, [&](size_t i) {
+			std::string rel = files[i];
 			std::replace(rel.begin(), rel.end(), '\\', '/');
 			auto bytes = readBytes(opt.out / u8path(rel));
-			if (!bytes)
-				throw std::runtime_error("cannot read back " + pathU8(opt.out / u8path(rel)));
+			if (!bytes) {
+				std::lock_guard lock(unreadableMutex);
+				unreadable.push_back(rel);
+				return;
+			}
 			zip->add(rel, *bytes);
-		}
+		});
+		if (!unreadable.empty())
+			throw std::runtime_error("cannot read back " + pathU8(opt.out / u8path(unreadable.front())));
 		zip->add("EasyLODF4-readme.txt", std::span(reinterpret_cast<const uint8_t*>(readme.data()), readme.size()));
 		zip->finish();
 		say("checking the zip...");
